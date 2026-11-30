@@ -5599,3 +5599,4 @@ tagged as action needed category" (old-category recovery dropped).
 - [ ] Owner decision: 2 labelled emails he dismissed earlier -- keep respecting the dismissal, or let the label override.
 
 - [ ] ACT:trinnex-intake | 2026-11-30 owner: Trinnex RAG empty, Iris says no access, Open Meetings goes to Actions; prototype triage flow for RAG | prototype delivered PR #307 (docs/trinnex/prototype/rag-intake.html), awaiting owner go/skip | evidence: azure-pg-query run 46431912102
+- [ ] ACT:trinnex-intake (round 2) | 2026-11-30 owner: separate speaker tagging from action owners; load speaker-independent content first | measured 5/203 voices self-introduce (azure-pg-query 46438998464); prototype v2 a1683e7f: load first, "Name voices" optional lane | awaiting owner go

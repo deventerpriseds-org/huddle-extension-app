@@ -6,6 +6,11 @@
 - Library "Open Meetings" calls setView("actions") (TrinnexLibraryView.tsx:288), not "meetings" -- bug, unfixed pending owner go.
 - Iris DID call search_trinnex in dm-iris-chase 11-30 13:29 -> status miss (empty DB); she told the owner "no access". Her snapshot never mentions Trinnex.
 - Prototype docs/trinnex/prototype/rag-intake.html (artifact Bdjdt5hXQfvFRKTVx3cJR3): Auto-add / Needs you / Auto-skip buckets. Awaiting owner go/skip.
+- Speaker naming must not block loading (owner 11-30). MEASURED (azure-pg-query 46438998464, counts only): 45 transcripts,
+  203 voices (158 with 10+ lines), only 5 strictly self-introduce; 40 meetings have none; Fireflies content carries 0 attendees.
+  Passage text is embedded WITHOUT speaker names (speaker + speaker_label are metadata, memory.server.ts:354-361), so naming later =
+  metadata relabel, no re-embed. No relabel function exists yet. Prototype v2: meetings auto-load as Speaker N; "Name voices" is a
+  separate optional lane; action-item owners a third lane.
 
 ## Label auto-task: waits for the AI to-do + email details on the task (2026-11-30, #305 MERGED 37171c57, deploy 46424397431 SUCCESS, UAT 46424715902 54/54, live: 3/3 open tasks got the block at 13:04; NOT owner-confirmed live) -- ACT:actions-label-task-details
 - Owner: the labelled email's task must carry the AI-pulled to-do AND the email details. Root cause measured: the label pass
