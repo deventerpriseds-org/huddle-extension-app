@@ -5589,5 +5589,10 @@ tagged as action needed category" (old-category recovery dropped).
 - [x] Categories: back-fill dry run 46336644340 -- read 32 with categories, stored-missing 0 (all in DB). The other 384
       stored emails came from file versions without the column; those versions are gone from OneDrive history.
 - [x] AC written by independent ac-writer: docs/qc-evidence/AC-actions-label-task-details.md (51949575).
-- [ ] Build (wait for AI to-do; details via update_task; back-fill details onto open created tasks).
-- [ ] Verifier, merge, deploy, UAT, live check of the details on the board. NOT owner-confirmed.
+- [x] Build + 3 verifier loops on PR #305 (loop 1 FIX: stale to-do title, journey text discarded; loop 2 FIX: hand-approved
+      scope addition could write into the owner's own linked task -> WITHDRAWN, block-on-block; loop 3 SHIP). 474/0 + 70/0.
+      Q-2 changed to ALWAYS KEEP journey's description (block on top). Pre-deploy: 10 open created tasks get the block.
+- [ ] Merge, deploy, UAT, live check of the details on the board. NOT owner-confirmed.
+- [ ] Backlog (LOW, VERIFY-3): lower() is locale-dependent for non-ASCII labels in loadDetailsRows; attached-proposals read
+      is unbounded (fails closed); purged-row selection covered by SQL text only.
+- [ ] Owner decision: 2 labelled emails he dismissed earlier -- keep respecting the dismissal, or let the label override.
