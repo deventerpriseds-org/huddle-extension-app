@@ -332,9 +332,8 @@ function labelRowOf(x: LedgerLabelRow): Omit<LabelEmailRow, "thread"> {
 /** AC-actions-label-task-details sections 4 + 5: the email rows whose RECORD says created and whose details step is
  *  not terminal -- selected by record, NOT by the non-empty-categories filter (AC-B.19, M-9), purged rows included so
  *  they can be closed as unavailable (AC-B.20). The pure detailsCandidate() applies the owner's label scope.
- *  Scope addition 2026-11-30: also `decided` records with a proposal (the owner approved it by hand) -- only while the
- *  email is labelled, or once their details step has started (so unlabelled decided rows never crowd the LIMIT). The
- *  pass checks the proposal is `approved` with a task id; `on_board` is never selected (Q-5). */
+ *  VERIFY-2 #1: ONLY records whose own outcome is `created` (the loop-1 `decided` scope addition is withdrawn: a linked
+ *  pre-existing task cannot be told apart from a created one, Q-5). `decided` / `on_board` are never selected. */
 export async function loadDetailsRows(owners: readonly string[]): Promise<Array<Omit<LabelEmailRow, "thread">>> {
   const r = await getSharedPool().query<LedgerLabelRow>(
     `SELECT source_item_id AS id, item_at, content->>'subject' AS subject, content->'categories' AS categories, result_ids->'autotask' AS autotask,
@@ -342,10 +341,7 @@ export async function loadDetailsRows(owners: readonly string[]): Promise<Array<
             (content IS NULL OR content_purged_at IS NOT NULL) AS purged
        FROM chat.correspondence_ledger
       WHERE owner_email = ANY($1::text[]) AND source = 'email' AND result_ids ? 'autotask'
-        AND (result_ids->'autotask'->>'outcome' = 'created'
-             OR (result_ids->'autotask'->>'outcome' = 'decided' AND (result_ids->'autotask'->>'proposalId') IS NOT NULL
-                 AND (result_ids->'autotask' ? 'details'
-                      OR (jsonb_typeof(content->'categories') = 'array' AND content->'categories' <> '[]'::jsonb))))
+        AND result_ids->'autotask'->>'outcome' = 'created'
         AND COALESCE(result_ids->'autotask'->>'detailsAttached', 'false') <> 'true'
         AND COALESCE(result_ids->'autotask'->>'details', '') NOT IN ('attached', 'no_task_id', 'not_open', 'unavailable', 'gave_up')
       ORDER BY item_at NULLS LAST

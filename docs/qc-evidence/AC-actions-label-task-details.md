@@ -378,7 +378,7 @@ mirror, on every pass (VERIFY-1 #3); when it cannot be read that pass, nothing i
 This supersedes the last sentence of AC-B.12 ("`<block>` alone") and adds one READ-ONLY journey tool (`get_tasks`)
 to AC-B.16's "`update_task` only" (the only WRITE is still `update_task` with `{task_id, description}`).
 
-**Scope addition to section C (owner goal "the email details attached so I know which one drove its creation",
+**[WITHDRAWN 2026-11-30 by VERIFY-2 #1 -- see the next paragraph; kept as the record of what was tried.]** **Scope addition to section C (owner goal "the email details attached so I know which one drove its creation",
 coordinator 2026-11-30, measured live: 9 such emails -> 6 proposals).** The back-fill ALSO covers labelled emails whose
 autotask outcome is `decided` because the owner APPROVED the proposal by hand from the Actions view. Same rules as
 section 4/5: the proposal must be `approved` with a known task id (dismissed / completed / delegated -> terminal
@@ -390,3 +390,14 @@ CREATED the task first, then the earliest-received email, then the ledger id), t
 `on_board` (a pre-existing task, Q-5). Selection: `decided` with a proposal, only while the email is labelled or once
 its details step has started. Tests LTD-SCOPE-D1..D5 (scripts/actions-view.test.ts); log
 docs/qc-evidence/FIX-verify1-actions-label-task-details.md.
+
+**Scope addition WITHDRAWN (VERIFY-2 #1, docs/qc-evidence/VERIFY-actions-label-task-details-2.md section 2).** Reason:
+an approved proposal that LINKED the owner's pre-existing task (engine `finishApprove(id, existing.id)` when the title is
+already on the board) is stored exactly like one whose approval CREATED the task (`state='approved', task_id`), so a
+`decided` record cannot be told apart from Q-5's "the email did not create it; it may be a task he wrote himself". The
+verifier reached it with no hand approval at all (P1: a labelled email A links the owner's own task as `on_board`, its
+labelled reply B is recorded `decided` on that proposal, and B's back-fill wrote into the owner's task). The details
+step (creating pass, retries, back-fill) therefore applies ONLY to a record whose OWN autotask outcome is `created`;
+`decided` and `on_board` records are never selected (loadDetailsRows) nor written (detailsCandidate), whatever their
+proposal's state. Tests LTD-V2-1a..1e, LTD-V2-P1 / P1b / P2 (scripts/actions-view.test.ts), LAT-PG-V2-1
+(scripts/actions-view-server.test.ts); log docs/qc-evidence/FIX-verify2-actions-label-task-details.md.

@@ -35,8 +35,13 @@
 //  - only a CURRENT open verdict's proposal titles the task; none / not_checked / stale -> the subject (#1);
 //  - every write is `block + journey's CURRENT description`, read from journey, never the mirror; unreadable -> no
 //    write (#2 Q-2 always keep, #3);
-//  - scope addition: a labelled `decided` email whose proposal the owner APPROVED by hand is back-filled too, ONE block
-//    per journey task (earliest-received email wins).
+//  - (the loop-1 scope addition that back-filled `decided` emails is WITHDRAWN, see below).
+// 2026-11-30 VERIFY-2 fixes (docs/qc-evidence/FIX-verify2-actions-label-task-details.md):
+//  - #1: the details step acts ONLY on a record whose OWN outcome is `created` (this auto path created that task). A
+//    `decided` / `on_board` record is never selected or written: an approved proposal that LINKED the owner's
+//    pre-existing task is indistinguishable from one that created it (Q-5, AC-B.14);
+//  - #2: ONE block per task for good: no write when journey's current text holds a block ANYWHERE, and none once any
+//    record for that task is attached (an owner who deleted the block is never overruled).
 
 import type { ActionVerdict } from "../correspondence/action-classify";
 import { matchedAutoTaskLabel, labelTaskTitle } from "../correspondence/email-labels";
@@ -99,11 +104,10 @@ export function detailsIsTerminal(r: AutoTaskRecord | null | undefined): boolean
  *  already started the step keeps going even if the label was removed since (AC-B.19). */
 export function detailsCandidate(r: Pick<LabelEmailRow, "record" | "categories">, labels: readonly string[]): boolean {
   const rec = r.record;
-  // Scope addition 2026-11-30 (owner goal, FIX-verify1 log): a labelled email whose outcome is `decided` because the
-  // owner APPROVED its proposal by hand (Actions view) is back-filled too; the pass checks the proposal is `approved`
-  // with a task id. Never `on_board` (a pre-existing task, Q-5), never any other outcome.
-  const eligible = rec?.outcome === "created" || (rec?.outcome === "decided" && !!rec.proposalId);
-  if (!rec || !eligible || !rec.done || detailsIsTerminal(rec)) return false;
+  // VERIFY-2 #1 (Q-5 / AC-B.14): ONLY a record whose own outcome is `created`. A `decided` record's approved proposal
+  // may have LINKED the owner's pre-existing task (finishApprove(id, existing.id)), which no stored field distinguishes
+  // from a task the approval created, so `decided` and `on_board` are never eligible, whatever the proposal's state.
+  if (!rec || rec.outcome !== "created" || !rec.done || detailsIsTerminal(rec)) return false;
   if (rec.details === undefined) return !!matchedAutoTaskLabel(r.categories, labels);
   return true;
 }
@@ -584,15 +588,15 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
   // ── Sections 4 + 5: details retries and the back-fill of already-created tasks. Same lock, same deadline, same ONE
   // board read (AC-P.2). A task is written only while its id is in that read (open = not DONE / completed; BLOCKED
   // counts as open): journey would write a DONE task's description, so the gate is Huddle's (M-6, AC-B.9).
-  // Deterministic order (scope addition): records that CREATED their task first, then the earliest-received email
-  // (content.receivedAt, else item_at; unparseable last), then the ledger id. The first eligible row of a task writes it.
+  // Deterministic order: the earliest-received email (content.receivedAt, else item_at; unparseable last), then the
+  // ledger id. Every row here is a `created` record (VERIFY-2 #1); the first row of a task writes it.
   const receivedMs = (r: LabelEmailRow) => {
     const ms = Date.parse(String(r.receivedAt ?? r.at ?? ""));
     return Number.isFinite(ms) ? ms : Number.POSITIVE_INFINITY;
   };
   const retries = detailsTodo
     .filter((r) => !touched.has(r.sourceItemId))
-    .sort((a, b) => (a.record?.outcome === "created" ? 0 : 1) - (b.record?.outcome === "created" ? 0 : 1) || receivedMs(a) - receivedMs(b) || (a.sourceItemId < b.sourceItemId ? -1 : a.sourceItemId > b.sourceItemId ? 1 : 0));
+    .sort((a, b) => receivedMs(a) - receivedMs(b) || (a.sourceItemId < b.sourceItemId ? -1 : a.sourceItemId > b.sourceItemId ? 1 : 0));
   if (retries.length && detailsOn) {
     if (!board) {
       // AC-B.9: board read failed -> 0 details writes, nothing charged.
@@ -600,9 +604,9 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
       return res;
     }
     const pids = [...new Set(retries.map((r) => r.record?.proposalId).filter((x): x is string => !!x))];
-    let propOf: Map<string, { taskId: string | null; state: string }>;
+    let propOf: Map<string, { taskId: string | null }>;
     try {
-      propOf = new Map((pids.length ? await deps.store.getMany(owners, pids) : []).map((p) => [p.id, { taskId: p.taskId ?? null, state: String(p.state) }]));
+      propOf = new Map((pids.length ? await deps.store.getMany(owners, pids) : []).map((p) => [p.id, { taskId: p.taskId ?? null }]));
     } catch {
       kind("details_lookup_failed");
       return res;
@@ -616,12 +620,6 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
       const rec = row.record!;
       try {
         const prop = rec.proposalId ? propOf.get(rec.proposalId) ?? null : null;
-        // Scope addition: a `decided` email only when its proposal was APPROVED (never dismissed / completed /
-        // delegated): terminal otherwise, nothing written.
-        if (rec.outcome === "decided" && prop && prop.state !== "approved") {
-          await detailsTerminal(row, rec, "not_open");
-          continue;
-        }
         const taskId = prop?.taskId ?? null;
         // AC-C.5: no recorded task id -> terminal (never matched by title: a title match could be a different task).
         if (!taskId) {
