@@ -1,3 +1,4 @@
+- [ ] 2026-11-30 Owner: "The priority module doesn't have an option to move a this week started item to the top. I can only keep clicking move up" -> Priorities widget This Week ⋮ menu gains "Move to top" (from row 3 down; Move up/down unchanged). lib/tasks/band-move.ts + scripts/band-move.test.ts 11/11, 2 mutations FIRED (controlled). OPEN: merge -> deploy -> owner confirms live. ACT:priorities-move-to-top
 - [ ] 2026-11-16 Owner tuning batch ("about 3 of 5 forwarded emails lost the forwarded part ... handle now along with anything
       else noticed besides the meetings action items"): branch claude_correspondence-tuning-fixes -- forwarded part stored
       (EmailContent.forwarded) + back-fill refill, proposals-preview defaults, DB firewall rule really created/removed,
