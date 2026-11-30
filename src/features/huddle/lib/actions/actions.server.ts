@@ -343,12 +343,24 @@ export async function loadDetailsRows(owners: readonly string[]): Promise<Array<
       WHERE owner_email = ANY($1::text[]) AND source = 'email' AND result_ids ? 'autotask'
         AND result_ids->'autotask'->>'outcome' = 'created'
         AND COALESCE(result_ids->'autotask'->>'detailsAttached', 'false') <> 'true'
-        AND COALESCE(result_ids->'autotask'->>'details', '') NOT IN ('attached', 'no_task_id', 'not_open', 'unavailable', 'gave_up')
+        AND COALESCE(result_ids->'autotask'->>'details', '') NOT IN ('attached', 'no_task_id', 'not_open', 'unavailable', 'gave_up', 'task_has_block')
       ORDER BY item_at NULLS LAST
       LIMIT 200`,
     [owners],
   );
   return r.rows.map(labelRowOf);
+}
+
+/** VERIFY-2 #2: the proposal ids of EVERY email record whose details block is attached (any email, any pass). The pass
+ *  maps them to journey task ids and never writes another block into those tasks (one block per task, for good). */
+export async function loadAttachedDetailsProposals(owners: readonly string[]): Promise<string[]> {
+  const r = await getSharedPool().query<{ pid: string }>(
+    `SELECT DISTINCT result_ids->'autotask'->>'proposalId' AS pid FROM chat.correspondence_ledger
+      WHERE owner_email = ANY($1::text[]) AND source = 'email' AND result_ids ? 'autotask'
+        AND result_ids->'autotask'->>'detailsAttached' = 'true' AND (result_ids->'autotask'->>'proposalId') IS NOT NULL`,
+    [owners],
+  );
+  return r.rows.map((x) => x.pid).filter((x): x is string => !!x);
 }
 
 /** Verifier V-2: EVERY email ledger row in the owner's scope that carries a result_ids.autotask record with a proposal,
@@ -442,6 +454,8 @@ export interface LabelAutoTaskPassOverrides {
   lockPool?: LabelLockPool;
   /** VERIFY-1 #6: replaces the details-row query (to prove a failing one never stops creation). */
   loadDetailsRows?: typeof loadDetailsRows;
+  /** VERIFY-2 #2: replaces the attached-proposals query. */
+  loadAttachedDetailsProposals?: typeof loadAttachedDetailsProposals;
 }
 
 /** AC-actions-label-task-details 3a: the heartbeat's inputs to the AI wait. `usedToday` is the SAME number the classify
@@ -475,6 +489,14 @@ export async function runLabelAutoTaskPass(cfg: OneDriveFeedsConfig & { owner: s
     } catch {
       detailsLoadFailed = true;
     }
+    // VERIFY-2 #2: the attached tasks (one block per task, for good). Unreadable -> null: the details step writes
+    // nothing this pass (fail closed), creation is unaffected.
+    let attachedProposalIds: string[] | null = null;
+    try {
+      attachedProposalIds = await (overrides.loadAttachedDetailsProposals ?? loadAttachedDetailsProposals)(owners);
+    } catch {
+      detailsLoadFailed = true;
+    }
     if (!rows.length && !detailsRows.length && !detailsLoadFailed) return null;
     // V-2: an unreadable conversation map throws here, so the pass creates nothing (fail closed, like the board read).
     const priorConversations = await loadAutoTaskConversations(owners);
@@ -493,6 +515,7 @@ export async function runLabelAutoTaskPass(cfg: OneDriveFeedsConfig & { owner: s
       aiWait: aiWaitFor(s, ctx.usedToday ?? null, Date.now()),
       timeZone: s.timeZone,
       detailsRows,
+      attachedProposalIds,
     });
     if (detailsLoadFailed) out.kinds["autotask:details_load_failed"] = 1;
     return out;

@@ -97,6 +97,15 @@ export function startsWithEmailDetails(desc: unknown): boolean {
   return first.endsWith(")");
 }
 
+/** Pure (VERIFY-2 #2): does this description hold a details MARKER line ANYWHERE (not only as line 1)? A line that
+ *  starts with the marker prefix and ends with ")" counts, even when the owner edited the lines below it or wrote text
+ *  above it. Deliberately the WIDE test: it only ever stops a write (a lookalike owner line costs one missing block,
+ *  never a second block on the task). */
+export function containsEmailDetails(desc: unknown): boolean {
+  if (typeof desc !== "string" || !desc.includes(EMAIL_DETAILS_MARKER_PREFIX)) return false;
+  return desc.split(/\r?\n/).some((l) => l.startsWith(EMAIL_DETAILS_MARKER_PREFIX) && l.endsWith(")"));
+}
+
 /** Pure (AC 4a shape): is line `i` the first line of a details block -- the marker line followed by the Sender,
  *  Subject and Received lines? Returns the block's line count (4, or 5 with an AI note line), else 0. A lone line that
  *  merely looks like the marker (owner text, R-11) is not a block. */

@@ -41,3 +41,36 @@ Tests (replacing LTD-SCOPE-D1..D5 and LAT-PG-SCOPE-D, which asserted the withdra
 Suites: tsc exit 0; actions-view 463/0; actions-view-server 66/0 (local PG 16); actions-accuracy 103, correspondence-
 ingest 196, meeting-triage 69, needs-you 77, redteam-correspondence 77, report-saves-verdicts 39, task-proposals 199,
 correspondence-ledger-sql 87, meeting-triage-server 7 (all 0 failed); bun test 4 files 161 pass 0 fail.
+
+Mutations (mutate.sh, anchors from files, exit 0 = FIRED with EQUIVALENT control):
+| id | defect reinstated | file | must-fail | result |
+|---|---|---|---|---|
+| V2-1a | detailsCandidate admits `decided` + proposalId again | label-autotask.ts | LTD-V2-P1 GUARD | FIRED (control EQUIVALENT), exit 0 |
+| V2-1b | loadDetailsRows selects labelled `decided` rows again | actions.server.ts (server suite, local PG 16) | LAT-PG-V2-1 GUARD | FIRED (control EQUIVALENT), exit 0 |
+Pushed 7c1c7e18.
+
+## Finding 2 (MEDIUM): one block per task held only while the block was line 1
+Change:
+- `email-details-block.ts`: NEW `containsEmailDetails` (a marker line `From email (Outlook label: ...)` anywhere,
+  CRLF-safe). Wide on purpose: it can only stop a write.
+- `label-autotask.ts`: both block checks (journey's read text in writeDetails, the mirror pre-check in the retry loop)
+  use `containsEmailDetails` instead of `startsWithEmailDetails`. NEW dep `attachedProposalIds` (null = read failed);
+  writeDetails first resolves those proposals' task ids once per pass (`doneTasks`): a task in that set -> terminal
+  NEW kind `task_has_block` (0 reads, 0 writes, never later); unknown -> `details_lookup_failed`, nothing written,
+  nothing charged (the creating pass keeps its record `created` / `pending` for the next pass).
+  `DETAILS_KINDS` / `DETAILS_TERMINAL_KINDS` are now one exported list each (readAutoTaskRecord reads DETAILS_KINDS).
+- `actions.server.ts`: NEW `loadAttachedDetailsProposals` (records with detailsAttached = true and a proposal); the
+  heartbeat pass reads it best-effort (failure -> null + kind details_load_failed); loadDetailsRows' terminal list adds
+  `task_has_block`; test seam `overrides.loadAttachedDetailsProposals`.
+- AC Decisions: a paragraph stating the rule.
+Why the end-to-end P3/P4 can no longer happen at all: after #1 the second email (B, `decided`) is never a candidate. The
+two guards above close the remaining route: two `created` records on one task id (journey handing back an existing id,
+or a crash-retry of the same record after the owner wrote above the block).
+Tests: LTD-V2-2 (containsEmailDetails table), LTD-V2-2a GUARD (journey text: block below an owner line -> 0 writes,
+attached), LTD-V2-2a' (mirror text, 0 journey reads), LTD-V2-2b GUARD (another record attached, owner removed the
+block -> 0 writes over two passes, task_has_block, terminal), LTD-V2-2c GUARD (attached list null -> 0 writes, record
+untouched), LTD-V2-2d GUARD (creating pass gets an attached task id -> created, 0 writes, task_has_block), LTD-V2-2e
+(heartbeat wiring), LTD-V2-P3 / P4 GUARD (verifier P3 / P4 end to end -> 1 write in total; 1 marker line / block stays
+deleted), LAT-PG-V2-2 (REAL SQL: the attached-proposals read).
+Suites: tsc exit 0; actions-view 472/0; actions-view-server 67/0 (local PG 16); related suites unchanged counts, all 0
+failed; bun test 161 pass 0 fail.

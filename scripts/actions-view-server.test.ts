@@ -760,6 +760,11 @@ try {
         await setRec("lat-d5", { proposalId: null, attempts: 0, done: true, outcome: "decided" });
         const dl = (await A.loadDetailsRows([O])).map((r) => r.sourceItemId).filter((x) => x.startsWith("lat-d")).sort();
         t("LAT-PG-V2-1 GUARD (real SQL): decided (labelled, unlabelled, started, no proposal) and on_board -> none selected", dl, []);
+        // LAT-PG-V2-2 (VERIFY-2 #2): the attached-proposals read on the REAL ledger -> exactly the attached records' proposals.
+        await setRec("lat-d1", { proposalId: "lat-pa", attempts: 0, done: true, outcome: "created", details: "attached", detailsAttached: true });
+        await setRec("lat-d2", { proposalId: "lat-pb", attempts: 0, done: true, outcome: "created", details: "failed", detailsAttempts: 1 });
+        const ap = (await A.loadAttachedDetailsProposals([O])).filter((x) => x.startsWith("lat-p")).sort();
+        t("LAT-PG-V2-2 (real SQL): loadAttachedDetailsProposals returns the attached record's proposal only", ap, ["lat-pa"]);
         // Close these rows for BOTH steps so the passes below neither create for them nor back-fill them.
         await pool.query(`UPDATE chat.correspondence_ledger SET result_ids = result_ids || '{"autotask":{"proposalId":null,"attempts":0,"done":true,"outcome":"decided"}}'::jsonb WHERE source_item_id LIKE 'lat-d%'`);
       }

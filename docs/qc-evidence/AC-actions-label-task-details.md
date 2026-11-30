@@ -401,3 +401,11 @@ step (creating pass, retries, back-fill) therefore applies ONLY to a record whos
 `decided` and `on_board` records are never selected (loadDetailsRows) nor written (detailsCandidate), whatever their
 proposal's state. Tests LTD-V2-1a..1e, LTD-V2-P1 / P1b / P2 (scripts/actions-view.test.ts), LAT-PG-V2-1
 (scripts/actions-view-server.test.ts); log docs/qc-evidence/FIX-verify2-actions-label-task-details.md.
+
+**One block per task, for good (VERIFY-2 #2, section 3 of the loop-2 report).** A details write is skipped when
+journey's current description (or the mirror's, as the pre-check) holds a details marker line ANYWHERE, not only as
+line 1 (recorded `attached`, 0 writes). And once ANY record of a journey task is attached, no other record ever writes
+into that task again, even after the owner removed the block: that record is closed with the terminal kind
+`task_has_block` (0 journey reads, 0 writes). The attached records' proposals are read once per pass
+(`loadAttachedDetailsProposals`); when that read fails the details step writes nothing that pass (fail closed),
+creation is unaffected. Tests LTD-V2-2, 2a, 2a', 2b..2e, LTD-V2-P3 / P4, LAT-PG-V2-2.

@@ -2477,6 +2477,80 @@ console.log("LAT. OUTLOOK LABEL AUTO-TASK: create once, decided, retry cap, fail
       }
     }
     {
+      // VERIFY-2 #2: ONE block per task, for good. (a) a block ANYWHERE in journey's (or the mirror's) current text stops
+      // the write, not only a block on line 1; (b) once ANY record of a task is attached, no other record ever writes
+      // into that task again, even after the owner removed the block.
+      const B0 = blk();
+      t("LTD-V2-2 containsEmailDetails: top / below an owner line / middle / CRLF -> true; none / a marker line without the closing ) -> false", [DB.containsEmailDetails(`${B0}\n\nx`), DB.containsEmailDetails(`Owner line\n${B0}\n\nx`), DB.containsEmailDetails(`a\n\n${B0}\n\nb`), DB.containsEmailDetails(`Owner\r\n${B0.replace(/\n/g, "\r\n")}`), DB.containsEmailDetails("plain owner text"), DB.containsEmailDetails("From email (Outlook label: half"), DB.containsEmailDetails(null)], [true, true, true, true, false, false, false]);
+      {
+        // (a) journey's text: owner line ABOVE the block; the mirror lags (no block). A retry of the SAME record.
+        const store = memStore();
+        await seedApproved(store, "pA2", "Ship sample kit", "mb:a2", "TA");
+        const recs = new Map<string, Rec>([["mb:a2", { ...oldRec("pA2"), details: "failed", detailsAttempts: 1, label: "Action Needed" }]]);
+        const journey = new Map<string, string | null>([["TA", `Owner line on top\n${B0}\n\nparser text`]]);
+        const w = dw({ store, recs, board: [{ id: "TA", title: "Ship sample kit", description: "parser text" }], journey });
+        await w.pass([], { detailsRows: [lr("a2")] });
+        t("LTD-V2-2a GUARD: journey's text holds the block BELOW an owner line -> 0 writes, recorded attached", [w.upd.length, w.recs.get("mb:a2")?.details, w.recs.get("mb:a2")?.detailsAttached], [0, "attached", true]);
+        const w2 = dw({ store, recs: new Map<string, Rec>([["mb:a2", { ...oldRec("pA2"), details: "failed", detailsAttempts: 1, label: "Action Needed" }]]), board: [{ id: "TA", title: "Ship sample kit", description: `Owner line on top\n${B0}\n\nparser text` }] });
+        await w2.pass([], { detailsRows: [lr("a2")] });
+        t("LTD-V2-2a' the MIRROR's text holds the block below an owner line -> 0 writes, 0 journey reads, recorded attached", [w2.upd.length, w2.reads.length, w2.recs.get("mb:a2")?.details], [0, 0, "attached"]);
+      }
+      // (b) two `created` records on ONE task id: x1 attached, the owner then DELETED the block; x2 never ran its step.
+      const twoOnOne = async () => {
+        const store = memStore();
+        await seedApproved(store, "pX", "Ship sample kit", "mb:x1", "TX");
+        await seedApproved(store, "pY", "Ship sample kit again", "mb:x2", "TX");
+        const recs = new Map<string, Rec>([
+          ["mb:x1", { ...oldRec("pX"), details: "attached", detailsAttached: true, detailsAttempts: 1, label: "Action Needed" }],
+          ["mb:x2", oldRec("pY")],
+        ]);
+        return { store, recs, board: [{ id: "TX", title: "Ship sample kit", description: "parser text" }] };
+      };
+      {
+        const h = await twoOnOne();
+        const w = dw(h);
+        await w.pass([], { detailsRows: [lr("x2")], attachedProposalIds: ["pX"] });
+        const w2 = dw({ ...h });
+        await w2.pass([], { detailsRows: [lr("x2")], attachedProposalIds: ["pX"] });
+        t("LTD-V2-2b GUARD: the task's block was attached by another record and the owner removed it -> 0 writes, 0 journey reads, terminal task_has_block, never later", [w.upd.length + w2.upd.length, w.reads.length, h.recs.get("mb:x2")?.details, LT.detailsIsTerminal(h.recs.get("mb:x2")), w.journey.get("TX")], [0, 0, "task_has_block", true, "parser text"]);
+      }
+      {
+        const h = await twoOnOne();
+        const before = JSON.stringify(h.recs.get("mb:x2"));
+        const w = dw(h);
+        await w.pass([], { detailsRows: [lr("x2")], attachedProposalIds: null });
+        t("LTD-V2-2c GUARD: the attached list could not be read (null) -> 0 writes, 0 journey reads, the record untouched (retried next pass)", [w.upd.length, w.reads.length, JSON.stringify(h.recs.get("mb:x2")) === before], [0, 0, true]);
+      }
+      {
+        // The creating pass: journey hands back the id of a task another record already attached.
+        const store = memStore();
+        await seedApproved(store, "pX", "Ship sample kit", "mb:x1", "TX");
+        const w = dw({ store, board: [{ id: "TX", title: "Ship sample kit", description: "parser text" }], createTaskId: "TX", aiWait: null });
+        const r = await w.pass([lr("n1", { subject: "Another synthetic order" })], { attachedProposalIds: ["pX"] });
+        t("LTD-V2-2d GUARD: creating pass, the new task id is already attached by another record -> created, 0 writes, terminal task_has_block", [r.created, w.upd.length, w.recs.get("mb:n1")?.outcome, w.recs.get("mb:n1")?.details], [1, 0, "created", "task_has_block"]);
+      }
+      {
+        // Verifier P3 / P4 end to end: A created + attached; the owner writes ABOVE the block (P3) / DELETES it (P4);
+        // a labelled reply B arrives; then a details pass over both. Never a second write.
+        for (const mode of ["above", "deleted"] as const) {
+          const w = dw({ aiWait: null });
+          const A = lr(`p3a-${mode}`, { threadId: `c-p3-${mode}`, subject: "Ship sample kit", at: ago(200), receivedAt: ago(200) });
+          const B = lr(`p3b-${mode}`, { threadId: `c-p3-${mode}`, subject: "Ship sample kit", at: ago(100), receivedAt: ago(100) });
+          await w.pass([A]);
+          const tid = w.upd[0]?.taskId ?? "";
+          const cur = w.journey.get(tid) ?? "";
+          const edited = mode === "above" ? `Owner line on top\n${cur}` : "parser text";
+          w.journey.set(tid, edited);
+          const bt = w.board.find((x) => x.id === tid);
+          if (bt) bt.description = edited;
+          await w.pass([A, B]);
+          await w.pass([A, B], { detailsRows: [A, B], attachedProposalIds: [w.recs.get(`mb:p3a-${mode}`)?.proposalId ?? ""] });
+          const fin = w.journey.get(tid) ?? "";
+          t(`LTD-V2-P${mode === "above" ? 3 : 4} GUARD: owner ${mode === "above" ? "wrote above" : "deleted"} the block, labelled reply B -> 1 write in total, ${mode === "above" ? "1 marker line" : "the block stays deleted"}`, [w.upd.length, fin.split("\n").filter((l) => l.startsWith("From email (Outlook label: ")).length], [1, mode === "above" ? 1 : 0]);
+        }
+      }
+    }
+    {
       // AC-B.17 / AC-C.6 / AC-P.2: 13 back-fills share the per-pass cap and the ONE board read; the rest next pass.
       const store = memStore();
       const recs = records();
@@ -2553,6 +2627,10 @@ console.log("LAT. OUTLOOK LABEL AUTO-TASK: create once, decided, retry cap, fail
       const pass = srv.slice(srv.indexOf("export async function runLabelAutoTaskPass("), srv.indexOf("// ── AC8 (verifier"));
       t("LTD-AC-B.17 / B.19 the heartbeat binding (CHANGED by VERIFY-1 #6: the details query is isolated): details rows by RECORD (loadDetailsRows), same lock, the writer and the zone handed in", [pass.includes("attachThreads(await (overrides.loadDetailsRows ?? loadDetailsRows)(owners), assembled, s, verdicts)"), pass.indexOf("loadDetailsRows") > pass.indexOf("withLabelAutoTaskLock("), pass.includes("updateTaskDescription: taskDescriptionWriterFor({ entra_email: cfg.owner })"), pass.includes("timeZone: s.timeZone")], [true, true, true, true]);
       const ld = srv.slice(srv.indexOf("export async function loadDetailsRows("), srv.indexOf("/** Verifier V-2: EVERY email ledger row"));
+      {
+        const pass = srv.slice(srv.indexOf("export async function runLabelAutoTaskPass("), srv.indexOf("// ── AC8 (verifier VERIFY-report-saves-verdicts-1)"));
+        t("LTD-V2-2e the heartbeat pass reads the attached proposals, hands them to the pure pass, and passes null when the read fails", [/let attachedProposalIds: string\[\] \| null = null;/.test(pass), /attachedProposalIds = await \(overrides\.loadAttachedDetailsProposals \?\? loadAttachedDetailsProposals\)\(owners\)/.test(pass), /\n\s+attachedProposalIds,\n/.test(pass)], [true, true, true]);
+      }
       t("LTD-V2-1e loadDetailsRows selects ONLY `created` records (never decided / on_board)", [/'decided'/.test(ld), /on_board/.test(ld), ld.includes("result_ids->'autotask'->>'outcome' = 'created'")], [false, false, true]);
       t("LTD-AC-B.19 / B.20 loadDetailsRows selects by record (no categories filter) and keeps purged rows", [ld.includes("result_ids->'autotask'->>'outcome' = 'created'"), /jsonb_array_length\(content->'categories'\)/.test(ld), ld.includes("(content IS NULL OR content_purged_at IS NOT NULL) AS purged")], [true, false, true]);
     }

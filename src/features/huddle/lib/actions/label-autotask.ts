@@ -46,7 +46,7 @@
 import type { ActionVerdict } from "../correspondence/action-classify";
 import { matchedAutoTaskLabel, labelTaskTitle } from "../correspondence/email-labels";
 import { approveProposal, type ApproveDeps } from "../proposals/engine";
-import { buildEmailDetailsBlock, detailsDescription, startsWithEmailDetails } from "./email-details-block";
+import { buildEmailDetailsBlock, containsEmailDetails, detailsDescription } from "./email-details-block";
 import { proposalId, sanitizeTitle, titleKey, type ProposalStore, type ProposalState } from "../proposals/proposals";
 
 /** AC-3.27 (safe default): failed auto attempts per email before the auto path stops. Persisted. */
@@ -88,9 +88,14 @@ export interface AutoTaskRecord {
   label?: string;
 }
 
-/** Details-step kind codes. Terminal: attached, no_task_id, not_open, unavailable, gave_up. */
-export type DetailsState = "pending" | "attempting" | "failed" | "attached" | "no_task_id" | "not_open" | "unavailable" | "gave_up";
-const DETAILS_TERMINAL: ReadonlySet<string> = new Set(["attached", "no_task_id", "not_open", "unavailable", "gave_up"]);
+/** Details-step kind codes. Terminal: attached, no_task_id, not_open, unavailable, gave_up, task_has_block.
+ *  `task_has_block` (VERIFY-2 #2): ANOTHER record of the same journey task is already attached, so this task is done for
+ *  good (the owner may have removed that block; it is never put back). */
+export type DetailsState = "pending" | "attempting" | "failed" | "attached" | "no_task_id" | "not_open" | "unavailable" | "gave_up" | "task_has_block";
+/** Every details kind, in one place (readAutoTaskRecord's allow-list and the loader's terminal list read it). */
+export const DETAILS_KINDS: readonly DetailsState[] = ["pending", "attempting", "failed", "attached", "no_task_id", "not_open", "unavailable", "gave_up", "task_has_block"];
+export const DETAILS_TERMINAL_KINDS: readonly DetailsState[] = ["attached", "no_task_id", "not_open", "unavailable", "gave_up", "task_has_block"];
+const DETAILS_TERMINAL: ReadonlySet<string> = new Set(DETAILS_TERMINAL_KINDS);
 
 /** Pure (AC-B.5/7/9/10/20): the details step never touches this record again. */
 export function detailsIsTerminal(r: AutoTaskRecord | null | undefined): boolean {
@@ -202,6 +207,10 @@ export interface LabelAutoTaskDeps {
   readTaskDescription?(taskId: string, title: string): Promise<{ description: string | null } | null>;
   /** AC 4a: the owner's resolved zone for the Received line. */
   timeZone?: string;
+  /** VERIFY-2 #2: the proposal ids of EVERY record whose details are attached (any email, any pass). Their task ids
+   *  are done for good: no record ever writes another block into them. Absent = none known (tests / no ledger);
+   *  null = the read failed -> the details step writes nothing this pass (fail closed; creation is unaffected). */
+  attachedProposalIds?: readonly string[] | null;
   /** Sections 4 (retries) + 5 (back-fill): the email rows whose RECORD says created and whose details are not yet
    *  terminal, selected by record (not by the labelled-row loader, AC-B.19), threads attached. */
   detailsRows?: readonly LabelEmailRow[];
@@ -345,6 +354,20 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
    *  proposals shared by a conversation); the first in the deterministic order below writes, the rest wait a pass and
    *  then find the block already there (AC-B.11 marker check -> recorded attached, 0 writes). */
   const claimedTasks = new Set<string>();
+  /** VERIFY-2 #2: the task ids of every ATTACHED record (deps.attachedProposalIds -> the proposals' task ids), read at
+   *  most once per pass and only when a write is about to happen. null = unknown (fail closed: no write). */
+  let doneTasksP: Promise<Set<string> | null> | null = null;
+  const doneTasks = () =>
+    (doneTasksP ??= (async () => {
+      if (deps.attachedProposalIds === null) return null;
+      const pids = [...new Set((deps.attachedProposalIds ?? []).filter((x) => typeof x === "string" && !!x))];
+      if (!pids.length) return new Set<string>();
+      try {
+        return new Set((await deps.store.getMany(owners, pids)).map((p) => p.taskId ?? null).filter((x): x is string => !!x));
+      } catch {
+        return null;
+      }
+    })());
   const detailsRoom = () => detailsWrites < DETAILS_PER_PASS && !pastDeadline();
   const blockFor = (row: LabelEmailRow, label: string) => {
     const v = row.thread?.verdict ?? null;
@@ -359,7 +382,7 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
       aiNote: v && v.status === "open" ? v.reason ?? null : null,
     });
   };
-  const detailsTerminal = async (row: LabelEmailRow, base: AutoTaskRecord, state: Extract<DetailsState, "no_task_id" | "not_open" | "unavailable">) => {
+  const detailsTerminal = async (row: LabelEmailRow, base: AutoTaskRecord, state: Extract<DetailsState, "no_task_id" | "not_open" | "unavailable" | "task_has_block">) => {
     res.detailsSkipped++;
     kind(`details_${state}`);
     await save(row, { ...base, details: state });
@@ -371,6 +394,18 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
    *  VERIFY-1 #3: every pass (creating, retry, back-fill) bases the write on journey's CURRENT text, never the mirror's
    *  (the mirror is eventually consistent and may have missed the owner's newer edit). */
   const writeDetails = async (row: LabelEmailRow, base: AutoTaskRecord, taskId: string, title: string, block: string): Promise<void> => {
+    // VERIFY-2 #2: a task another record already attached is done for good (even if the owner removed that block).
+    // Unknown (the attached list or its task lookup failed) -> nothing written, nothing charged, retried next pass.
+    const done = await doneTasks();
+    if (!done) {
+      kind("details_lookup_failed");
+      if (base.details === "pending") await save(row, base);
+      return;
+    }
+    if (done.has(taskId)) {
+      await detailsTerminal(row, base, "task_has_block");
+      return;
+    }
     const n = (base.detailsAttempts ?? 0) + 1;
     const attempting: AutoTaskRecord = { ...base, details: "attempting", detailsAttempts: n };
     try {
@@ -403,7 +438,8 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
     }
     const existing = typeof cur.description === "string" ? cur.description : null;
     // AC-B.11 on journey's own text: the block is already there (a crash after a successful write) -> record, no write.
-    if (startsWithEmailDetails(existing)) {
+    // VERIFY-2 #2: ANYWHERE in the text, not only as line 1 (the owner may have written above it).
+    if (containsEmailDetails(existing)) {
       res.detailsAttached++;
       kind("details_already_attached");
       await save(row, { ...attempting, details: "attached", detailsAttached: true });
@@ -638,7 +674,8 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
           continue;
         }
         // AC-B.11: a crash after a successful write -> the block is already there; record it, write nothing.
-        if (startsWithEmailDetails(task.description)) {
+        // VERIFY-2 #2: a block ANYWHERE in the mirror's text counts (this pre-check can only skip a write).
+        if (containsEmailDetails(task.description)) {
           res.detailsAttached++;
           kind("details_already_attached");
           await save(row, { ...rec, details: "attached", detailsAttached: true });
@@ -676,14 +713,13 @@ export function readAutoTaskRecord(raw: unknown): AutoTaskRecord | null {
   const attempts = count(o.attempts);
   // AC-R.2: an OLD record (no details fields) reads as details-not-attached with 0 details attempts; a new record
   // round-trips every details field. Unknown details kinds are dropped (absent), never guessed.
-  const DETAILS_KINDS: readonly string[] = ["pending", "attempting", "failed", "attached", "no_task_id", "not_open", "unavailable", "gave_up"];
   return {
     proposalId: typeof o.proposalId === "string" && o.proposalId ? o.proposalId : null,
     attempts,
     done: o.done === true,
     ...(o.gaveUp === true ? { gaveUp: true } : {}),
     outcome: typeof o.outcome === "string" ? (o.outcome as AutoTaskOutcome) : "create_failed",
-    ...(typeof o.details === "string" && DETAILS_KINDS.includes(o.details) ? { details: o.details as DetailsState } : {}),
+    ...(typeof o.details === "string" && (DETAILS_KINDS as readonly string[]).includes(o.details) ? { details: o.details as DetailsState } : {}),
     ...(o.detailsAttached === true ? { detailsAttached: true } : {}),
     ...(o.detailsAttempts !== undefined ? { detailsAttempts: count(o.detailsAttempts) } : {}),
     ...(o.detailsGaveUp === true ? { detailsGaveUp: true } : {}),
