@@ -106,3 +106,17 @@ argument (CHANGED by VERIFY-2 #3 in its name).
 Suites: tsc exit 0; actions-view 474/0; actions-view-server 70/0 (local PG 16); actions-accuracy 103, correspondence-
 ingest 196, meeting-triage 69, needs-you 77, redteam-correspondence 77, report-saves-verdicts 39, task-proposals 199,
 correspondence-ledger-sql 87, meeting-triage-server 7 (all 0 failed); bun test 161 pass 0 fail.
+
+Mutations for finding 3 (mutate.sh, `bun scripts/actions-view-server.test.ts`, local PG 16, exit 0 = FIRED with
+EQUIVALENT control):
+| id | defect reinstated | must-fail | result |
+|---|---|---|---|
+| V2-3a | the label / step-started clause made always true (the old "every created record" selection) | LAT-PG-V2-3 GUARD | FIRED (control EQUIVALENT), exit 0 |
+| V2-3b | the `done = true` clause removed | LAT-PG-V2-3 GUARD | FIRED (control EQUIVALENT), exit 0 |
+Pushed ede9dfaa.
+
+## Final state
+All three VERIFY-2 findings fixed, tested and mutation-proved (8 of 8 mutations FIRED with an EQUIVALENT control).
+Not done: nothing from the brief. Not run here: no live DB / journey / deploy (out of scope); the actions-view-server
+flake the verifier saw (1 failure in 12 runs, unnamed) was not seen in this loop's unmutated runs (66/0, 67/0, 70/0
+x2, plus the mutate.sh baselines and controls, which all passed), which is not proof it is gone.
