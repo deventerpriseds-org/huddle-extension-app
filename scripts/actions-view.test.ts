@@ -2487,6 +2487,16 @@ console.log("LAT. OUTLOOK LABEL AUTO-TASK: create once, decided, retry cap, fail
       const decide = (title: string, d: Map<string, string>) => CT.matchOpenTitle(k(title), titles, d);
       t("LTD-AC-B.13 GUARD: a details block in the description decides exactly like an empty one", [decide("Reply to vendor Sam", withBlock), decide("Reply to vendor about invoice", withBlock), decide("Reply to vendor Sam", empty), decide("Reply to vendor", withBlock)], [null, null, null, k("Reply to vendor")]);
       t("LTD-AC-B.13 text after the block's blank line is read as today", decide("Reply to vendor invoice", new Map([[k("Reply to vendor"), `${blockDesc}\n\nAsk about the invoice total`]])), k("Reply to vendor"));
+      // VERIFY-1 #4 (report P4): the block is removed WHEREVER it sits; every word of the owner's is kept for rule 2.
+      const OWNER = "Ask about the invoice total";
+      const top0 = `${blockDesc}\n${OWNER}`; // no blank line after the block
+      const above = `${OWNER}\n\n${blockDesc}`; // owner text ABOVE the block
+      const middle = `Call first\n\n${blockDesc}\n\n${OWNER}`;
+      const noNote = `${blk({ from: { name: "Sam Widget", address: "sam@example.test" }, subject: "Reply to vendor about invoice" })}\n${OWNER}`;
+      t("LTD-V1-4a GUARD strip: block at the top with NO blank line, ABOVE-owner, MIDDLE, no-AI-note block -> only the owner's text remains", [DB.stripEmailDetailsBlock(top0), DB.stripEmailDetailsBlock(above), DB.stripEmailDetailsBlock(middle), DB.stripEmailDetailsBlock(noNote)], [OWNER, OWNER, `Call first\n\n${OWNER}`, OWNER]);
+      t("LTD-V1-4b strip keeps owner text: a lone marker-looking owner line (no Sender/Subject/Received under it) stays; no block -> byte-for-byte; CRLF block mid-text removed", [DB.stripEmailDetailsBlock("From email (Outlook label: X)\nmy note"), DB.stripEmailDetailsBlock("  call first\t"), DB.stripEmailDetailsBlock(`note\r\n${blockDesc.replace(/\n/g, "\r\n")}\r\nmore`)], ["From email (Outlook label: X)\nmy note", "  call first\t", "note\nmore"]);
+      t("LTD-V1-4c GUARD rule 2: owner text ABOVE the block -> block words never swallow a different task (P4c), the owner's words still do", [decide("Reply to vendor Sam Widget invoice", new Map([[k("Reply to vendor"), above]])), decide("Reply to vendor Sam Widget invoice", new Map([[k("Reply to vendor"), OWNER]])), decide("Reply to vendor invoice", new Map([[k("Reply to vendor"), above]]))], [null, null, k("Reply to vendor")]);
+      t("LTD-V1-4d GUARD rule 2: owner text directly under the block (no blank line) and in the MIDDLE case is read", [decide("Reply to vendor invoice", new Map([[k("Reply to vendor"), top0]])), decide("Reply to vendor invoice total", new Map([[k("Reply to vendor"), middle]])), decide("Reply to vendor Sam", new Map([[k("Reply to vendor"), middle]]))], [k("Reply to vendor"), k("Reply to vendor"), null]);
     }
 
     // ── AC-B.2 / B.15 / B.16 / D.3: the one write, its args, its callers (source contract) ──

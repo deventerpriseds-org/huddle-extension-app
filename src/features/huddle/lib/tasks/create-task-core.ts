@@ -105,7 +105,7 @@ export function matchOpenTitle(
   for (const t of titles) {
     if (t.split(" ").length < 2 || !key.startsWith(`${t} `)) continue;
     // AC-actions-label-task-details AC-B.13: the Outlook-label auto-task's email-details block (sender, subject, AI
-    // note) is NOT the owner's words; rule 2 reads only what follows it, exactly as it read the description before.
+    // note) is NOT the owner's words; rule 2 reads everything EXCEPT the block, wherever it sits (VERIFY-1 #4).
     const desc = stripEmailDetailsBlock(descriptions.get(t) ?? "");
     if (!desc) continue;
     // A description that draws a contrast ("about the crown, not the cleaning", "Mom will book her own") may

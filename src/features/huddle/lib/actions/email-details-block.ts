@@ -97,12 +97,41 @@ export function startsWithEmailDetails(desc: unknown): boolean {
   return first.endsWith(")");
 }
 
-/** Pure (AC-B.13): the description with a leading details block removed -- the text after the block's first blank
- *  line, or "" when there is none. A description that does not start with the marker is returned unchanged. */
+/** Pure (AC 4a shape): is line `i` the first line of a details block -- the marker line followed by the Sender,
+ *  Subject and Received lines? Returns the block's line count (4, or 5 with an AI note line), else 0. A lone line that
+ *  merely looks like the marker (owner text, R-11) is not a block. */
+function detailsBlockAt(lines: readonly string[], i: number): number {
+  const first = lines[i] ?? "";
+  if (!first.startsWith(EMAIL_DETAILS_MARKER_PREFIX) || !first.endsWith(")")) return 0;
+  if (!(lines[i + 1] ?? "").startsWith("Sender: ") || !(lines[i + 2] ?? "").startsWith("Subject: ") || !(lines[i + 3] ?? "").startsWith("Received: ")) return 0;
+  return (lines[i + 4] ?? "").startsWith("AI note: ") ? 5 : 4;
+}
+
+/** Pure (AC-B.13, VERIFY-1 #4): the description with every details block REMOVED wherever it sits (top, middle, below
+ *  the owner's text, with or without a blank line after it), keeping ALL other text, so the block's words never feed
+ *  rule 2 of the duplicate screen and the owner's words always do. Blank lines left at either end are dropped. A
+ *  description with no block is returned unchanged (byte for byte). */
 export function stripEmailDetailsBlock(desc: string): string {
-  if (!startsWithEmailDetails(desc)) return desc;
-  const m = /\r?\n[ \t]*\r?\n/.exec(desc);
-  return m ? desc.slice(m.index + m[0].length) : "";
+  if (typeof desc !== "string" || !desc.includes(EMAIL_DETAILS_MARKER_PREFIX)) return desc;
+  const lines = desc.split(/\r?\n/);
+  const kept: string[] = [];
+  let removed = false;
+  for (let i = 0; i < lines.length; ) {
+    const n = detailsBlockAt(lines, i);
+    if (n) {
+      removed = true;
+      i += n;
+      // The writer's own separator: a blank line after the block, when a blank line (or nothing) is already before it.
+      if (i < lines.length && !lines[i].trim() && (!kept.length || !kept[kept.length - 1].trim())) i++;
+      continue;
+    }
+    kept.push(lines[i]);
+    i++;
+  }
+  if (!removed) return desc;
+  while (kept.length && !kept[0].trim()) kept.shift();
+  while (kept.length && !kept[kept.length - 1].trim()) kept.pop();
+  return kept.join("\n");
 }
 
 /** Pure (AC-B.12, Q-2 = ALWAYS KEEP, owner decision after VERIFY-1 #2): the description a details write sends -- the
