@@ -444,6 +444,8 @@ export async function withLabelAutoTaskLock<T>(fn: () => Promise<T>, pool: Label
 export interface LabelAutoTaskPassOverrides {
   deps?: Partial<Pick<LabelAutoTaskDeps, "openTasks" | "createTask" | "metaGuard" | "updateTaskDescription" | "readTaskDescription">>;
   lockPool?: LabelLockPool;
+  /** VERIFY-1 #6: replaces the details-row query (to prove a failing one never stops creation). */
+  loadDetailsRows?: typeof loadDetailsRows;
 }
 
 /** AC-actions-label-task-details 3a: the heartbeat's inputs to the AI wait. `usedToday` is the SAME number the classify
@@ -468,13 +470,21 @@ export async function runLabelAutoTaskPass(cfg: OneDriveFeedsConfig & { owner: s
   // AC-B.17: the details step (retries + back-fill) runs inside the SAME lock and deadline.
   const res = await withLabelAutoTaskLock(async () => {
     const rows = attachThreads(await loadLabelRows(owners), assembled, s, verdicts);
-    const detailsRows = attachThreads(await loadDetailsRows(owners), assembled, s, verdicts);
-    if (!rows.length && !detailsRows.length) return null;
+    // VERIFY-1 #6: the details rows are a separate, best-effort read. A failing details query never stops creation:
+    // this pass then runs no retries / back-fill (counted as autotask:details_load_failed) and the next pass tries again.
+    let detailsRows: LabelEmailRow[] = [];
+    let detailsLoadFailed = false;
+    try {
+      detailsRows = attachThreads(await (overrides.loadDetailsRows ?? loadDetailsRows)(owners), assembled, s, verdicts);
+    } catch {
+      detailsLoadFailed = true;
+    }
+    if (!rows.length && !detailsRows.length && !detailsLoadFailed) return null;
     // V-2: an unreadable conversation map throws here, so the pass creates nothing (fail closed, like the board read).
     const priorConversations = await loadAutoTaskConversations(owners);
     const { pgProposalStore } = await import("../proposals/proposals-store.server");
     const { approveDepsFor, taskDescriptionWriterFor, taskDescriptionReaderFor } = await import("../proposals/proposals.server");
-    return runLabelAutoTask(cfg.owner, owners, rows, s.autoTaskLabels, {
+    const out = await runLabelAutoTask(cfg.owner, owners, rows, s.autoTaskLabels, {
       store: pgProposalStore,
       ...approveDepsFor({ entra_email: cfg.owner }),
       updateTaskDescription: taskDescriptionWriterFor({ entra_email: cfg.owner }),
@@ -488,9 +498,11 @@ export async function runLabelAutoTaskPass(cfg: OneDriveFeedsConfig & { owner: s
       timeZone: s.timeZone,
       detailsRows,
     });
+    if (detailsLoadFailed) out.kinds["autotask:details_load_failed"] = 1;
+    return out;
   }, overrides.lockPool);
   if (!res) return null;
-  if (res.matched || res.detailsAttached || res.detailsFailed || res.detailsSkipped)
+  if (res.matched || res.detailsAttached || res.detailsFailed || res.detailsSkipped || res.kinds["autotask:details_load_failed"])
     console.log(
       `[actions] autotask matched=${res.matched} created=${res.created} on_board=${res.onBoard} decided=${res.decided} meta_guard=${res.metaGuard} failed=${res.failed} gave_up=${res.gaveUp} done=${res.skippedDone} deferred=${res.deferred} waiting=${res.waiting} details_attached=${res.detailsAttached} details_failed=${res.detailsFailed} details_skipped=${res.detailsSkipped}${Object.keys(res.kinds).length ? ` kinds=${Object.entries(res.kinds).map(([k, n]) => `${k}=${n}`).join(",")}` : ""}`,
     );
