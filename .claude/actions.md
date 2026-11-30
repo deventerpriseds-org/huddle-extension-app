@@ -5597,3 +5597,5 @@ tagged as action needed category" (old-category recovery dropped).
 - [ ] Backlog (LOW, VERIFY-3): lower() is locale-dependent for non-ASCII labels in loadDetailsRows; attached-proposals read
       is unbounded (fails closed); purged-row selection covered by SQL text only.
 - [ ] Owner decision: 2 labelled emails he dismissed earlier -- keep respecting the dismissal, or let the label override.
+
+- [ ] ACT:trinnex-intake | 2026-11-30 owner: Trinnex RAG empty, Iris says no access, Open Meetings goes to Actions; prototype triage flow for RAG | prototype delivered PR #307 (docs/trinnex/prototype/rag-intake.html), awaiting owner go/skip | evidence: azure-pg-query run 46431912102

@@ -1,5 +1,12 @@
 # Project Memory — huddle-extension-app
 
+## Trinnex memory empty + Intake prototype (2026-11-30, claude/trinnex-rag-autoload-triage-2md7d3, PR #307, prototype only) -- ACT:trinnex-intake
+- MEASURED (azure-pg-query 46431912102 + follow-ups, counts only): chat.fireflies_meetings 46 rows, 0 triaged, 0 trinnex_state; trinnex.library_items 0 rows;
+  correspondence_ledger teams 784 / email 416 / sent 133 / transcript 47. Trinnex memory accepts only kinds meeting|upload, so email/Teams never reach it.
+- Library "Open Meetings" calls setView("actions") (TrinnexLibraryView.tsx:288), not "meetings" -- bug, unfixed pending owner go.
+- Iris DID call search_trinnex in dm-iris-chase 11-30 13:29 -> status miss (empty DB); she told the owner "no access". Her snapshot never mentions Trinnex.
+- Prototype docs/trinnex/prototype/rag-intake.html (artifact Bdjdt5hXQfvFRKTVx3cJR3): Auto-add / Needs you / Auto-skip buckets. Awaiting owner go/skip.
+
 ## Label auto-task: waits for the AI to-do + email details on the task (2026-11-30, #305 MERGED 37171c57, deploy 46424397431 SUCCESS, UAT 46424715902 54/54, live: 3/3 open tasks got the block at 13:04; NOT owner-confirmed live) -- ACT:actions-label-task-details
 - Owner: the labelled email's task must carry the AI-pulled to-do AND the email details. Root cause measured: the label pass
   ran BEFORE classify in each heartbeat, so tasks were titled from the subject and journey's parser wrote a generic description.
