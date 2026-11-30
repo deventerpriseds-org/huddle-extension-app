@@ -172,3 +172,16 @@ Mutations:
 Suites: tsc exit 0; actions-view 461/0; actions-view-server 64/0; the nine other suites unchanged, 0 failed; bun test x4
 161/0.
 
+## Finding 5 (LOW): LAT-PG-F3 called the REAL journey writer
+Change (scripts/actions-view-server.test.ts, LAT-PG-F3 block, test only): `f3Deps` now stubs `updateTaskDescription`
+AND `readTaskDescription` (the finding 2 reader is a journey call too). For the whole F3 section (F3, F3b, F3L, F3H) the
+test configures a SENTINEL journey proxy (`JOURNEY_PROXY_URL=https://journey-sentinel.invalid`, synthetic token, as in
+an environment where the proxy is set) and wraps `fetch` to count and refuse (503) any request to it; env and fetch are
+restored after F3H.
+Test: `LAT-PG-F3J GUARD (VERIFY-1 #5)` -> journey fetches 0, and the stubs were called (the details step really ran).
+Mutation:
+| id | defect reinstated | named test | result |
+|---|---|---|---|
+| F5-a | the `updateTaskDescription` stub removed from f3Deps (the real writer is used again) | LAT-PG-F3J GUARD | FIRED (control EQUIVALENT), exit 0 |
+Suites: actions-view 461/0; actions-view-server 65/0; others unchanged.
+
