@@ -34,6 +34,7 @@ import { createPortal } from "react-dom";
 import {
   ArrowDown,
   ArrowUp,
+  ArrowUpToLine,
   Ban,
   Check,
   ChevronRight,
@@ -64,6 +65,7 @@ import type {
   WidgetTaskRow,
 } from "../lib/tasks/widgets.server";
 import { categoryChromaScale, categoryHue } from "../lib/tasks/widget-colors";
+import { moveInBand, type BandMove } from "../lib/tasks/band-move";
 import {
   focusWidgetItems,
   getPrioritiesWidget,
@@ -971,7 +973,9 @@ function shortDate(iso: string): string | null {
  *
  * Done and Park go through `runAction` exactly as before (they were mounted here for the owner's
  * "i also cant mark something cmplete or parking lot it"); reordering moved from the ▲▼ pair into the
- * menu as Move up / Move down, and still writes through `reorderWidgetBand`. Removing a row takes its
+ * menu as Move up / Move down, and still writes through `reorderWidgetBand`. "Move to top" (owner
+ * 2026-11-30: "I can only keep clicking move up") jumps a row to first place in one tap; it shows from
+ * the third row down, since on the second row Move up already does the same. Removing a row takes its
  * star off in journey, so it leaves This Week on the phone too.
  */
 function PriorityRow({
@@ -980,12 +984,14 @@ function PriorityRow({
   onMove,
   canMoveUp,
   canMoveDown,
+  canMoveTop,
 }: {
   row: WidgetTaskRow;
   ctx: PushCtx;
-  onMove?: (taskId: string, dir: -1 | 1) => void;
+  onMove?: (taskId: string, move: BandMove) => void;
   canMoveUp?: boolean;
   canMoveDown?: boolean;
+  canMoveTop?: boolean;
 }) {
   const { status } = useRowState(row);
   const done = status === "DONE";
@@ -997,6 +1003,9 @@ function PriorityRow({
       icon: <StarOff size={17} aria-hidden />,
       onSelect: () => void runPush(ctx, "unstar", { taskId: row.id }),
     });
+  }
+  if (onMove && canMoveTop) {
+    items.push({ key: "top", label: "Move to top", icon: <ArrowUpToLine size={17} aria-hidden />, onSelect: () => onMove(row.id, "top") });
   }
   if (onMove && canMoveUp) {
     items.push({ key: "up", label: "Move up", icon: <ArrowUp size={17} aria-hidden />, onSelect: () => onMove(row.id, -1) });
@@ -1239,12 +1248,9 @@ export function PrioritiesWidget({
   }, [data.band, override]);
 
   const onMove = useCallback(
-    (taskId: string, dir: -1 | 1) => {
-      const ids = shown.map((r) => r.id);
-      const from = ids.indexOf(taskId);
-      const to = from + dir;
-      if (from < 0 || to < 0 || to >= ids.length) return;
-      [ids[from], ids[to]] = [ids[to], ids[from]];
+    (taskId: string, move: BandMove) => {
+      const ids = moveInBand(shown.map((r) => r.id), taskId, move);
+      if (!ids) return;
       setOverride(ids); // paint immediately; the write below is what makes it survive a reload
       void (async () => {
         try {
@@ -1291,6 +1297,7 @@ export function PrioritiesWidget({
                 onMove={canReorder ? onMove : undefined}
                 canMoveUp={i > 0}
                 canMoveDown={i < shown.length - 1}
+                canMoveTop={i > 1}
               />
             ))}
           </ul>
