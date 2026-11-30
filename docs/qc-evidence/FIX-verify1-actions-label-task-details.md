@@ -185,3 +185,28 @@ Mutation:
 | F5-a | the `updateTaskDescription` stub removed from f3Deps (the real writer is used again) | LAT-PG-F3J GUARD | FIRED (control EQUIVALENT), exit 0 |
 Suites: actions-view 461/0; actions-view-server 65/0; others unchanged.
 
+## Finding 6 (LOW): a failing details query stopped creation too
+Change (actions.server.ts `runLabelAutoTaskPass`): the `loadDetailsRows` read is wrapped on its own. If it throws, the
+pass continues with no retry / back-fill rows (creation runs as before), records kind `autotask:details_load_failed`
+in the result (counts-only log line includes it), and the next pass tries again. An empty labelled set plus a failed
+details read still produces a result (so the failure is logged), not a silent null. New test seam
+`LabelAutoTaskPassOverrides.loadDetailsRows` (test only, like `lockPool`).
+Tests:
+- `LAT-PG-F3D GUARD (real SQL, VERIFY-1 #6)`: the details query throws -> the pass does not throw, the labelled email is
+  created (1), record `created`, kind details_load_failed.
+- CHANGED (name says so): `LTD-AC-B.17 / B.19 the heartbeat binding (CHANGED by VERIFY-1 #6 ...)` source string.
+Mutation:
+| id | defect reinstated | named test | result |
+|---|---|---|---|
+| F6-a | the isolation removed (details query inline again) | LAT-PG-F3D GUARD | FIRED (control EQUIVALENT), exit 0 |
+
+## Final state (head after this section's commit)
+Suites (all run from the worktree): `npx tsc --noEmit -p .` exit 0; actions-view 461 passed 0 failed; actions-accuracy
+103; correspondence-ingest 196; meeting-triage 69; needs-you 77; redteam-correspondence 77; report-saves-verdicts 39;
+task-proposals 199; actions-view-server 66; correspondence-ledger-sql 87; meeting-triage-server 7 (all 0 failed);
+`bun test` raw-create-dedup + inbound-alert-exclusions + timeout-no-rerun + one-request-one-task 161 pass 0 fail.
+Mutations: 20 run, 20 FIRED with an EQUIVALENT control (F1-a, F1-b, F2-a..c, F3-a, F3-b, S-a..S-d, F4-a, F4-b, F5-a,
+F6-a; F3-b needed one re-anchor after a NOT-APPLIED, reported above).
+Not done here (outside this brief): AC-A.9 Playwright, AC-B.1/B.2 live journey check, AC-B.18 reconciliation, AC-P.1 timed
+heartbeat, a live count for the scope addition (how many of the 6 hand-approved tasks are open and labelled now), and
+a re-read of journey's `get_tasks` at origin/main (G-1). Item 7 of the verify table (info) needs no code.
