@@ -688,7 +688,33 @@ try {
       const seen = new Promise<void>((r) => (firstSeen = r));
       let openGate!: () => void;
       const gate = new Promise<void>((r) => (openGate = r));
+      // VERIFY-1 #5: the real heartbeat pass below must NEVER reach journey. A sentinel journey proxy is configured (as in
+      // an environment with JOURNEY_PROXY_URL / TOKEN set) and every fetch to it is counted and refused; the details
+      // writer and reader are stubbed in f3Deps, so the count must stay 0. Synthetic, non-routable host.
+      const SENTINEL = "https://journey-sentinel.invalid";
+      const envBefore = { url: process.env.JOURNEY_PROXY_URL, token: process.env.JOURNEY_PROXY_TOKEN };
+      process.env.JOURNEY_PROXY_URL = SENTINEL;
+      process.env.JOURNEY_PROXY_TOKEN = "synthetic-token";
+      const realFetch = globalThis.fetch;
+      let journeyFetches = 0;
+      globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+        const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (u.startsWith(SENTINEL)) {
+          journeyFetches++;
+          return new Response("refused by test", { status: 503 });
+        }
+        return realFetch(input, init);
+      }) as typeof fetch;
+      const f3Details = { updates: 0, reads: 0 };
       const f3Deps = {
+        updateTaskDescription: async () => {
+          f3Details.updates++;
+          return true;
+        },
+        readTaskDescription: async () => {
+          f3Details.reads++;
+          return { description: null };
+        },
         openTasks: async () => [] as { id: string; title: string }[],
         createTask: async () => {
           f3Creates++;
@@ -767,6 +793,12 @@ try {
       const freeRes = await A.runLabelAutoTaskPass(cfgL, sL, await asmL(), new Map(), [O], Date.now(), { deps: f3Deps });
       const leaked = (await pool.query(`SELECT count(*)::int n FROM pg_locks WHERE locktype = 'advisory' AND granted`)).rows[0]?.n;
       t("LAT-PG-F3H (real SQL): lock held by another session -> null, 0 creates; released -> the pass creates 1; no advisory lock left held", [parsed !== null, heldRes, whileHeld, freeRes?.created, f3Creates - before, leaked], [true, null, 0, 1, 1, 0]);
+      globalThis.fetch = realFetch;
+      for (const [k, v] of [["JOURNEY_PROXY_URL", envBefore.url], ["JOURNEY_PROXY_TOKEN", envBefore.token]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      t("LAT-PG-F3J GUARD (VERIFY-1 #5): with a journey proxy configured, the real heartbeat passes made 0 journey calls; the details step ran through the stubs", [journeyFetches, f3Details.updates > 0, f3Details.reads > 0], [0, true, true]);
     }
   }
 
