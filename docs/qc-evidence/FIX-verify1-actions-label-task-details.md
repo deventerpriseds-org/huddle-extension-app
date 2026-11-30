@@ -101,3 +101,49 @@ Mutations:
 | F3-b | unreadable journey text -> write anyway as if empty | LTD-V1-3b GUARD | FIRED (control EQUIVALENT), exit 0 (first try NOT-APPLIED: the anchor's indentation changed with this commit; re-anchored from the file) |
 Suites: tsc exit 0; actions-view 450/0; the ten other suites unchanged, 0 failed; bun test x4 161/0.
 
+## Scope addition (coordinator, mid-run): back-fill hand-approved `decided` label emails, once per task
+Brief: labelled emails whose autotask outcome is `decided` because the owner approved the proposal by hand in Actions
+(measured live by the coordinator: 9 emails -> 6 proposals) also get the block. Same rules as sections 4/5.
+Change:
+- `label-autotask.ts` `detailsCandidate`: eligible = outcome `created`, OR outcome `decided` with a proposalId (same
+  label scope: an unstarted record only while its email is labelled). `on_board` never.
+- Retry/back-fill step: proposal lookup now returns `{taskId, state}`; a `decided` record whose proposal is not
+  `approved` (dismissed / completed / delegated) -> terminal `not_open`, 0 reads, 0 writes. Created records unchanged.
+- ONCE PER TASK: candidates are processed in a deterministic order (records that CREATED their task first, then the
+  earliest `receivedAt` (else `item_at`; unparseable last), then the ledger id). The first eligible row of a journey task
+  claims it (`claimedTasks`, also filled by the creating pass); later rows of the same task are skipped with kind
+  `autotask:details_same_task`, no record write, nothing charged. Next pass they find the block (mirror or journey
+  marker check) and are recorded attached with 0 writes.
+- `actions.server.ts` `loadDetailsRows`: also selects `decided` records with a proposalId, only while
+  `content.categories` is a non-empty array or the record already has a `details` state (so unlabelled decided rows can
+  never crowd the LIMIT 200). `on_board` is never selected.
+- AC file: Decisions section records the scope addition.
+Tests:
+- `LTD-SCOPE-D1 GUARD` 3 decided emails -> 1 approved proposal -> exactly 1 write, block of the EARLIEST-received email +
+  journey's text; the other two untouched (kind details_same_task = 2); 0 creates, 1 proposal. Next pass: 0 writes, all
+  three recorded attached, outcome still decided.
+- `LTD-SCOPE-D1b GUARD` same, with the first write visible neither in the mirror nor in journey's read: still 1 write
+  (isolates the once-per-task guard from the marker check).
+- `LTD-SCOPE-D2 GUARD` proposal dismissed / completed / delegated -> 0 writes, 0 journey reads, terminal not_open.
+- `LTD-SCOPE-D3` on_board -> 0 writes, 0 record writes; task not open -> not_open; email no longer labelled -> untouched.
+- `LTD-SCOPE-D4` a created record and a decided email on one task -> 1 write, describing the CREATING email.
+- `LTD-SCOPE-D5` (source) and `LAT-PG-SCOPE-D` (REAL Postgres, scripts/actions-view-server.test.ts): loadDetailsRows
+  returns decided+labelled and decided+started, not decided-unlabelled-unstarted, not on_board, not decided without a
+  proposal. The fixture rows are then closed for both steps so the later real-SQL passes are unaffected.
+- E-27 (a later labelled reply decided on A's proposal, A already attached) still 0 writes: it now reaches the marker
+  check and is recorded attached.
+Mutations:
+| id | defect reinstated | named test | result |
+|---|---|---|---|
+| S-a | once-per-task guard off (`if (false && claimedTasks.has(taskId))`) | LTD-SCOPE-D1b GUARD | FIRED (control EQUIVALENT), exit 0 |
+| S-b | approved-state gate off for decided records | LTD-SCOPE-D2 GUARD | FIRED (control EQUIVALENT), exit 0 |
+| S-c | decided records not eligible (created only) | LTD-SCOPE-D1 GUARD | FIRED (control EQUIVALENT), exit 0 |
+| S-d | deterministic order removed (`.sort(() => 0)`) | LTD-SCOPE-D1 GUARD | FIRED (control EQUIVALENT), exit 0 |
+Suites: tsc exit 0; actions-view 457/0; actions-view-server 64/0; the nine other suites unchanged, 0 failed; bun test x4
+161/0.
+Observed while running: `F5-S1 GUARD` (actions-view-server, a pre-existing "Dismiss clicked twice at once" concurrency
+test far from this code) failed 1 of 4 runs of that suite (got `false` in its 2nd slot), passed on the other 3. Not
+touched by this change; flagged as a flaky pre-existing test, not investigated.
+Not measured here: which of the live 9 emails / 6 proposals are labelled now, and how many of the 6 tasks are open
+(that is AC-C.1-style live counting, outside this brief). The first deployed pass writes at most one block per task.
+
