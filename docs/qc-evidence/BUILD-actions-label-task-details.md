@@ -59,3 +59,20 @@ EVIDENCE:      branch claude_actions-label-task-details, base 51949575 (AC commi
   - `proposals/engine.ts` -- ApproveDeps.openTasks type allows `description` (approveProposal does not read it).
   - `components/ActionsView.tsx` -- AC-A.9 "Wait for the AI's to-do" minutes field after the labels field.
   - Typecheck (`tsc --noEmit -p .`): clean. `bun scripts/actions-view.test.ts`: 347 passed, 0 failed (no regression).
+  - Pushed 54a2dc10. (HEAD had already moved to the coordinator's 005d0a8f through the shared branch ref; the merge
+    was a no-op; a stale index entry for .claude/actions.md was restored, not committed.)
+- Chunk 2 (tests): section `LTD` inside the LAT block of scripts/actions-view.test.ts, 89 new checks.
+  - Rendering R-1..R-19 + the 4a example byte-for-byte; strip; detailsDescription (AC-B.12 unit).
+  - Wait decision table E-1..E-11, E-6 (aiWaitFor), E-20/E-21 + AC-A.10/A.11 through the REAL attachThreads,
+    AC-A.7(c) inPlan through the REAL attachThreads (owner-sent, outside window, email source off).
+  - Pass: AC-A.1, A.2, A.4, A.5 (E-12..E-19), A.7 (a)-(f), A.8, A.12, A.13, A.14, A.15; A.9 resolver + stale-client
+    guard + save binding + UI field.
+  - Details: AC-B.1, B.3, B.4, B.5/E-22, B.6/E-23 (ok:false and throw), B.7, B.8, B.9 (in / not open / reopened /
+    board read failed), B.10/E-25, B.11/E-32, B.12/E-31, B.13 (matchOpenTitle), B.14, B.15, B.16, B.17 (cap +
+    deadline), B.19/E-24, B.20/E-35, E-26, E-27, E-28..E-30.
+  - Back-fill: AC-C.2, C.3, C.4, C.5, C.6, C.7, and the owner scope (pre-existing record, label gone -> untouched).
+  - AC-D.1/D.2 (console captured + results grepped for 5 synthetic sentinels), D.3, D.4; AC-P.2, P.3; AC-R.2.
+  - Results: `bun scripts/actions-view.test.ts` 436 passed, 0 failed. Related suites green: actions-accuracy 103,
+    correspondence-ingest 196, meeting-triage 69, needs-you 77, redteam-correspondence 77, report-saves-verdicts 39,
+    task-proposals 199, actions-view-server 63, correspondence-ledger-sql 87, meeting-triage-server 7; `bun test`
+    inbound-alert-exclusions + one-request-one-task + raw-create-dedup + timeout-no-rerun 161 pass. Typecheck clean.
