@@ -765,6 +765,26 @@ try {
         await setRec("lat-d2", { proposalId: "lat-pb", attempts: 0, done: true, outcome: "created", details: "failed", detailsAttempts: 1 });
         const ap = (await A.loadAttachedDetailsProposals([O])).filter((x) => x.startsWith("lat-p")).sort();
         t("LAT-PG-V2-2 (real SQL): loadAttachedDetailsProposals returns the attached record's proposal only", ap, ["lat-pa"]);
+        // LAT-PG-V2-3 (VERIFY-2 #3): 205 OLDER rows the pass will never act on (created, unstarted, label removed / another
+        // label / purged; at the attempt cap; gave up) no longer fill the oldest-200 window ahead of NEWER qualifying rows.
+        {
+          const stale = Array.from({ length: 201 }, (_, i) => em(`lat-dst-${String(i).padStart(3, "0")}`, i % 2 ? [] : ["FYI"]));
+          await L.observe(O, [...stale, em("lat-dpg", ["Action Needed"]), em("lat-dcap", ["Action Needed"]), em("lat-dgu", ["Action Needed"]), em("lat-dnd", ["Action Needed"]), em("lat-dq1", [" action\u00a0NEEDED "]), em("lat-dq2", [])]);
+          const created = JSON.stringify({ proposalId: "lat-pq", attempts: 0, done: true, outcome: "created" });
+          await pool.query(`UPDATE chat.correspondence_ledger SET item_at = '2020-01-01T00:00:00Z', result_ids = COALESCE(result_ids, '{}'::jsonb) || jsonb_build_object('autotask', $1::jsonb) WHERE source_item_id LIKE 'lat-dst-%' OR source_item_id IN ('lat-dpg', 'lat-dcap', 'lat-dgu', 'lat-dnd')`, [created]);
+          await pool.query(`UPDATE chat.correspondence_ledger SET content = NULL, content_purged_at = now() WHERE source_item_id = 'lat-dpg'`);
+          await setRec("lat-dcap", { proposalId: "lat-pq", attempts: 0, done: true, outcome: "created", details: "failed", detailsAttempts: 5 });
+          await setRec("lat-dgu", { proposalId: "lat-pq", attempts: 0, done: true, outcome: "created", details: "failed", detailsAttempts: 1, detailsGaveUp: true });
+          await setRec("lat-dnd", { proposalId: "lat-pq", attempts: 0, done: false, outcome: "created" });
+          await pool.query(`UPDATE chat.correspondence_ledger SET item_at = '2026-11-29T00:00:00Z' WHERE source_item_id IN ('lat-dq1', 'lat-dq2')`);
+          await setRec("lat-dq1", { proposalId: "lat-pq", attempts: 0, done: true, outcome: "created" });
+          await setRec("lat-dq2", { proposalId: "lat-pq", attempts: 0, done: true, outcome: "created", details: "failed", detailsAttempts: 1, label: "Action Needed" });
+          const got = (await A.loadDetailsRows([O], ["Action Needed"])).map((r) => r.sourceItemId).filter((x) => /^lat-d(st|q|pg|cap|gu|nd)/.test(x)).sort();
+          t("LAT-PG-V2-3 GUARD (real SQL): 205 older never-actionable rows do not block the newer qualifying ones (label NBSP / case variant, step already started)", got, ["lat-dq1", "lat-dq2"]);
+          const rows = await A.loadDetailsRows([O], ["Action Needed"]);
+          t("LAT-PG-V2-3 every selected row is one the pure pass acts on (detailsCandidate true)", rows.filter((r) => r.sourceItemId.startsWith("lat-d")).every((r) => LT.detailsCandidate(r, ["Action Needed"])), true);
+          t("LAT-PG-V2-3 no configured labels -> only rows whose step already started", (await A.loadDetailsRows([O], [])).map((r) => r.sourceItemId).filter((x) => /^lat-d(st|q|pg|cap|gu|nd)/.test(x)), ["lat-dq2"]);
+        }
         // Close these rows for BOTH steps so the passes below neither create for them nor back-fill them.
         await pool.query(`UPDATE chat.correspondence_ledger SET result_ids = result_ids || '{"autotask":{"proposalId":null,"attempts":0,"done":true,"outcome":"decided"}}'::jsonb WHERE source_item_id LIKE 'lat-d%'`);
       }

@@ -40,7 +40,7 @@ import {
 import { buildCandidates, classifyCallsLeft, currentlyJudgedKeys, runClassify, runReportClassify, inMemoryWrites, type ClassifyDeps, type ThreadTx, type ClassifyResult, type MeetingProposalLite, type ProposalLite, type ThreadUnit } from "./pipeline";
 import { actOnHeldItem, proposeOpenVerdict, threadUnits, type HeldAction, type HeldActResult, type HeldCandidate } from "./pipeline";
 import { verdictIsCurrent } from "./pipeline";
-import { readAutoTaskRecord, runLabelAutoTask, type AiWaitContext, type AutoTaskRecord, type LabelAutoTaskDeps, type LabelAutoTaskResult, type LabelEmailRow } from "./label-autotask";
+import { DETAILS_LABEL_SPACE_CLASS, DETAILS_MAX_ATTEMPTS, detailsLabelKeys, readAutoTaskRecord, runLabelAutoTask, type AiWaitContext, type AutoTaskRecord, type LabelAutoTaskDeps, type LabelAutoTaskResult, type LabelEmailRow } from "./label-autotask";
 
 /** The feed config when the correspondence ingest is on (the Actions view reads what the ingest stored). */
 export function actionsConfig(): (OneDriveFeedsConfig & { owner: string }) | null {
@@ -333,8 +333,14 @@ function labelRowOf(x: LedgerLabelRow): Omit<LabelEmailRow, "thread"> {
  *  not terminal -- selected by record, NOT by the non-empty-categories filter (AC-B.19, M-9), purged rows included so
  *  they can be closed as unavailable (AC-B.20). The pure detailsCandidate() applies the owner's label scope.
  *  VERIFY-2 #1: ONLY records whose own outcome is `created` (the loop-1 `decided` scope addition is withdrawn: a linked
- *  pre-existing task cannot be told apart from a created one, Q-5). `decided` / `on_board` are never selected. */
-export async function loadDetailsRows(owners: readonly string[]): Promise<Array<Omit<LabelEmailRow, "thread">>> {
+ *  pre-existing task cannot be told apart from a created one, Q-5). `decided` / `on_board` are never selected.
+ *  VERIFY-2 #3 (no starvation of the oldest-200 window): the SQL selects ONLY rows detailsCandidate() can act on --
+ *  done, not terminal (attached / gave up / at the attempt cap / a terminal kind), and EITHER the step already started
+ *  (details pending / attempting / failed: AC-B.19 keeps going after a label removal) OR a stored category matches a
+ *  configured label. The label test is a deliberate SUPERSET of matchedAutoTaskLabel (case-folded, every JS `\s`
+ *  character removed on both sides, see detailsLabelKeys); the pure detailsCandidate() stays the authority. A record
+ *  whose label was removed before its step started, or whose content was purged before it, is no longer returned. */
+export async function loadDetailsRows(owners: readonly string[], labels: readonly string[] = []): Promise<Array<Omit<LabelEmailRow, "thread">>> {
   const r = await getSharedPool().query<LedgerLabelRow>(
     `SELECT source_item_id AS id, item_at, content->>'subject' AS subject, content->'categories' AS categories, result_ids->'autotask' AS autotask,
             thread_id, content->'from' AS from_, content->>'receivedAt' AS received_at,
@@ -342,11 +348,20 @@ export async function loadDetailsRows(owners: readonly string[]): Promise<Array<
        FROM chat.correspondence_ledger
       WHERE owner_email = ANY($1::text[]) AND source = 'email' AND result_ids ? 'autotask'
         AND result_ids->'autotask'->>'outcome' = 'created'
+        AND result_ids->'autotask'->>'done' = 'true'
         AND COALESCE(result_ids->'autotask'->>'detailsAttached', 'false') <> 'true'
+        AND COALESCE(result_ids->'autotask'->>'detailsGaveUp', 'false') <> 'true'
+        AND (jsonb_typeof(result_ids->'autotask'->'detailsAttempts') IS DISTINCT FROM 'number'
+             OR (result_ids->'autotask'->>'detailsAttempts')::numeric < ${DETAILS_MAX_ATTEMPTS})
         AND COALESCE(result_ids->'autotask'->>'details', '') NOT IN ('attached', 'no_task_id', 'not_open', 'unavailable', 'gave_up', 'task_has_block')
+        AND (result_ids->'autotask'->>'details' IN ('pending', 'attempting', 'failed')
+             OR (jsonb_typeof(content->'categories') = 'array' AND EXISTS (
+                   SELECT 1 FROM jsonb_array_elements(content->'categories') c
+                    WHERE jsonb_typeof(c) = 'string'
+                      AND lower(regexp_replace(c #>> '{}', '${DETAILS_LABEL_SPACE_CLASS}+', '', 'g')) = ANY($2::text[]))))
       ORDER BY item_at NULLS LAST
       LIMIT 200`,
-    [owners],
+    [owners, detailsLabelKeys(labels)],
   );
   return r.rows.map(labelRowOf);
 }
@@ -485,7 +500,7 @@ export async function runLabelAutoTaskPass(cfg: OneDriveFeedsConfig & { owner: s
     let detailsRows: LabelEmailRow[] = [];
     let detailsLoadFailed = false;
     try {
-      detailsRows = attachThreads(await (overrides.loadDetailsRows ?? loadDetailsRows)(owners), assembled, s, verdicts);
+      detailsRows = attachThreads(await (overrides.loadDetailsRows ?? loadDetailsRows)(owners, s.autoTaskLabels), assembled, s, verdicts);
     } catch {
       detailsLoadFailed = true;
     }

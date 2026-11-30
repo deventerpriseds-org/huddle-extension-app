@@ -74,3 +74,35 @@ untouched), LTD-V2-2d GUARD (creating pass gets an attached task id -> created, 
 deleted), LAT-PG-V2-2 (REAL SQL: the attached-proposals read).
 Suites: tsc exit 0; actions-view 472/0; actions-view-server 67/0 (local PG 16); related suites unchanged counts, all 0
 failed; bun test 161 pass 0 fail.
+
+Mutations for finding 2 (mutate.sh, `bun scripts/actions-view.test.ts`, exit 0 = FIRED with EQUIVALENT control):
+| id | defect reinstated | must-fail | result |
+|---|---|---|---|
+| V2-2a | writeDetails' journey-text check back to line 1 only | LTD-V2-2a GUARD | FIRED (control EQUIVALENT), exit 0 |
+| V2-2b | the attached-task (doneTasks) check disabled | LTD-V2-2b GUARD | FIRED (control EQUIVALENT), exit 0 |
+| V2-2c | an unreadable attached list treated as empty (fail open) | LTD-V2-2c GUARD | FIRED (control EQUIVALENT), exit 0 |
+| V2-2d | the retry loop's mirror pre-check back to line 1 only | LTD-V2-2a' the MIRROR | FIRED (control EQUIVALENT), exit 0 |
+Pushed 43735901.
+
+## Finding 3 (LOW): LIMIT-200 starvation
+Change (`actions.server.ts` `loadDetailsRows(owners, labels)`, called with `s.autoTaskLabels`): the SQL now returns
+only rows the pure pass can act on: outcome `created`, `done` true, not attached / gave up / at DETAILS_MAX_ATTEMPTS /
+a terminal kind, AND either the step already started (details pending / attempting / failed: AC-B.19 keeps going after
+a label removal) OR a stored category matches a configured label. The label test is a deliberate SUPERSET of
+matchedAutoTaskLabel: NEW pure `detailsLabelKeys` (labelKey with every JS `\s` character removed) compared with
+`lower(regexp_replace(category, DETAILS_LABEL_SPACE_CLASS + '+', '', 'g'))`; `DETAILS_LABEL_SPACE_CLASS` is ONE string
+(String.raw, `\uXXXX` escapes) valid in both a JS RegExp and a PostgreSQL ARE. detailsCandidate() stays the
+authority. No record is marked terminal, so a record whose label is re-added later is still back-filled (the owner's
+"only while labelled" scope is unchanged).
+Residual (inference, not measured): JS `toLowerCase` and PostgreSQL `lower()` could differ on exotic non-ASCII letters;
+then the SQL could miss a row the matcher would accept (that row is not back-filled, never wrongly written).
+Tests: LAT-PG-V2-3 GUARD (REAL SQL, local PG 16: 205 OLDER never-actionable rows -- unlabelled / another label /
+purged unstarted / at the attempt cap / gave up / not done -- and 2 NEWER qualifying rows, one labelled
+`" action<NBSP>NEEDED "`, one started with its label removed -> exactly the 2 newer rows), LAT-PG-V2-3 (every selected
+row passes detailsCandidate), LAT-PG-V2-3 (no labels -> only started rows), LTD-V2-3 (detailsLabelKeys table; the
+superset property over 7 spellings; the shared class equals JS `/\s/` on every code point 0..0x3000 and U+FEFF),
+LTD-V2-3 (SQL text + the heartbeat hands `s.autoTaskLabels`). LTD-AC-B.17 / B.19's literal updated for the new
+argument (CHANGED by VERIFY-2 #3 in its name).
+Suites: tsc exit 0; actions-view 474/0; actions-view-server 70/0 (local PG 16); actions-accuracy 103, correspondence-
+ingest 196, meeting-triage 69, needs-you 77, redteam-correspondence 77, report-saves-verdicts 39, task-proposals 199,
+correspondence-ledger-sql 87, meeting-triage-server 7 (all 0 failed); bun test 161 pass 0 fail.

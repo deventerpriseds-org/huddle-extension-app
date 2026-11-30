@@ -44,7 +44,7 @@
 //    record for that task is attached (an owner who deleted the block is never overruled).
 
 import type { ActionVerdict } from "../correspondence/action-classify";
-import { matchedAutoTaskLabel, labelTaskTitle } from "../correspondence/email-labels";
+import { labelKey, matchedAutoTaskLabel, labelTaskTitle } from "../correspondence/email-labels";
 import { approveProposal, type ApproveDeps } from "../proposals/engine";
 import { buildEmailDetailsBlock, containsEmailDetails, detailsDescription } from "./email-details-block";
 import { proposalId, sanitizeTitle, titleKey, type ProposalStore, type ProposalState } from "../proposals/proposals";
@@ -115,6 +115,18 @@ export function detailsCandidate(r: Pick<LabelEmailRow, "record" | "categories">
   if (!rec || rec.outcome !== "created" || !rec.done || detailsIsTerminal(rec)) return false;
   if (rec.details === undefined) return !!matchedAutoTaskLabel(r.categories, labels);
   return true;
+}
+
+/** VERIFY-2 #3: exactly the characters JavaScript's `\s` matches (ECMAScript WhiteSpace + LineTerminator), spelled so the
+ *  SAME text is a valid class in a JS RegExp and in a PostgreSQL ARE (loadDetailsRows' label prefilter). */
+export const DETAILS_LABEL_SPACE_CLASS = String.raw`[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]`;
+
+/** Pure (VERIFY-2 #3): the keys loadDetailsRows' SQL compares stored categories against -- labelKey() with EVERY
+ *  whitespace character removed (the SQL removes the same class and lower()s), so two labels that are equal under
+ *  matchedAutoTaskLabel are always equal here: the SQL is a SUPERSET of the pure matcher, never narrower. */
+export function detailsLabelKeys(labels: readonly string[]): string[] {
+  const sp = new RegExp(`${DETAILS_LABEL_SPACE_CLASS}+`, "g");
+  return [...new Set(labels.map((l) => labelKey(String(l)).replace(sp, "")).filter(Boolean))];
 }
 
 /** The label pass's AI-wait inputs (AC section 3a), resolved once per pass by the server binding. */
