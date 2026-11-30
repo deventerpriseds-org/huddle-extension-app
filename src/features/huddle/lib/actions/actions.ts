@@ -73,15 +73,7 @@ export interface ActionsSettings {
    *  proposal + approve path, with no AI call. Seeded ["Action Needed"] until he saves the field; a saved [] is kept
    *  (nothing auto-creates). */
   autoTaskLabels: string[];
-  /** 2026-11-30 (AC-actions-label-task-details AC-A.9, owner default Q-6): how many minutes after an email ARRIVES the
-   *  label auto-task waits for the AI's verdict (so the task's title is the AI's to-do), while the classifier can still
-   *  judge it. Seeded LABEL_AI_WAIT_DEFAULT until saved; 0 = never wait (the behaviour before this setting). */
-  labelAiWaitMinutes: number;
 }
-
-/** AC-A.9 (Q-6): the seed of "Wait for the AI's to-do" and its bounds (minutes). */
-export const LABEL_AI_WAIT_DEFAULT = 60;
-export const LABEL_AI_WAIT_MAX = 1440;
 
 /** F4 bounds: at most this many names, each at most OWN_NAME_CHARS characters after trim. */
 export const OWN_NAMES_MAX = 10;
@@ -143,15 +135,7 @@ export const ACTIONS_SETTINGS_DEFAULT: ActionsSettings = {
   ownNames: [],
   alertSkipSubjects: [...ALERT_SKIP_SUBJECTS_DEFAULT],
   autoTaskLabels: [...AUTO_TASK_LABELS_DEFAULT],
-  labelAiWaitMinutes: LABEL_AI_WAIT_DEFAULT,
 };
-
-/** Pure (AC-A.9): a stored grace value -> minutes. A number is used (floored, clamped to 0..LABEL_AI_WAIT_MAX, so a
- *  stored 0 stays 0); anything else -> the seed. */
-export function resolveLabelAiWait(v: unknown): number {
-  if (typeof v !== "number" || !Number.isFinite(v)) return LABEL_AI_WAIT_DEFAULT;
-  return Math.max(0, Math.min(LABEL_AI_WAIT_MAX, Math.floor(v)));
-}
 
 const isZone = (z: unknown): z is string => {
   if (typeof z !== "string" || !z || z.length > 64) return false;
@@ -196,19 +180,7 @@ export function resolveActionsSettings(raw: unknown, seed: readonly string[] = [
     alertSkipSubjects: Array.isArray(o.alertSkipSubjects) ? cleanAlertSkipSubjects(o.alertSkipSubjects) : [...ALERT_SKIP_SUBJECTS_DEFAULT],
     // AC-3.1/3.2: same rule -- a stored ARRAY (even []) is used exactly; anything else -> the seed.
     autoTaskLabels: Array.isArray(o.autoTaskLabels) ? cleanAutoTaskLabels(o.autoTaskLabels) : [...AUTO_TASK_LABELS_DEFAULT],
-    labelAiWaitMinutes: resolveLabelAiWait(o.labelAiWaitMinutes),
   };
-}
-
-/** Pure (AC-A.9): the same stale-client carry-over for the label pass's AI wait. A save payload without a numeric
- *  `labelAiWaitMinutes` keeps the stored value; with no stored number it is left to resolve to the seed. */
-export function payloadLacksLabelAiWait(raw: unknown): boolean {
-  return !!raw && typeof raw === "object" && !Array.isArray(raw) && typeof (raw as Record<string, unknown>).labelAiWaitMinutes !== "number";
-}
-export function keepStoredLabelAiWait(raw: unknown, stored: unknown): unknown {
-  if (!payloadLacksLabelAiWait(raw)) return raw;
-  const st = stored && typeof stored === "object" && !Array.isArray(stored) ? (stored as Record<string, unknown>) : null;
-  return st && typeof st.labelAiWaitMinutes === "number" ? { ...(raw as Record<string, unknown>), labelAiWaitMinutes: st.labelAiWaitMinutes } : raw;
 }
 
 /** Pure (AC-3.4): the alert-skip carry-over rule, for "Outlook labels that create a task". A save payload without a

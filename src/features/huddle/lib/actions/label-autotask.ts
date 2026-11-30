@@ -23,19 +23,10 @@
 //  - the board read happens ONCE per pass, and a FAILED board read creates nothing (fail CLOSED, AC-3.28);
 //  - at most AUTO_TASK_MAX_ATTEMPTS failed attempts, persisted, then it stops and stays listed (AC-3.27);
 //  - `status` is never read (section 4).
-// 2026-11-30 (docs/qc-evidence/AC-actions-label-task-details.md, section LTD of the same test file):
-//  - WAIT while the classifier can still judge the email (labelWaitsForAi, AC 3a): no record, no attempt;
-//  - after an automatic create with a known task id, ONE fixed model-free details block is written to the journey
-//    task's description (updateTaskDescription = update_task {task_id, description} only), record-then-act, bounded
-//    by DETAILS_MAX_ATTEMPTS; a details failure never re-runs or undoes creation (AC-B.5..B.12);
-//  - retries and the back-fill of already-created tasks are selected by RECORD and written only while the task id
-//    is in the pass's one board read (AC-B.9, C.2..C.6); a pre-existing record is back-filled only while its email
-//    still carries a configured label (owner scope 2026-11-30).
 
 import type { ActionVerdict } from "../correspondence/action-classify";
 import { matchedAutoTaskLabel, labelTaskTitle } from "../correspondence/email-labels";
 import { approveProposal, type ApproveDeps } from "../proposals/engine";
-import { buildEmailDetailsBlock, detailsDescription, startsWithEmailDetails } from "./email-details-block";
 import { proposalId, sanitizeTitle, titleKey, type ProposalStore, type ProposalState } from "../proposals/proposals";
 
 /** AC-3.27 (safe default): failed auto attempts per email before the auto path stops. Persisted. */
@@ -44,12 +35,6 @@ export const AUTO_TASK_MAX_ATTEMPTS = 5;
 export const AUTO_TASK_PER_PASS = 10;
 /** AC-3.16: the label proposal's evidence (the origin marker shown to the owner; never presented as an AI quote). */
 export const LABEL_EVIDENCE_PREFIX = "Outlook label: ";
-
-/** AC-actions-label-task-details AC-B.7 (safe default): failed details writes per email before the details step stops.
- *  Persisted, at most one per pass. Separate from AUTO_TASK_MAX_ATTEMPTS: a details failure never re-runs creation. */
-export const DETAILS_MAX_ATTEMPTS = 5;
-/** AC-B.17 / AC-C.6 (safe default): at most this many details writes per pass (creating-pass writes + retries). */
-export const DETAILS_PER_PASS = 10;
 
 /** The persisted per-email record (chat.correspondence_ledger.result_ids.autotask). */
 export interface AutoTaskRecord {
@@ -63,62 +48,6 @@ export interface AutoTaskRecord {
   gaveUp?: boolean;
   /** Kind code of the last outcome (never text). */
   outcome: AutoTaskOutcome;
-  // ── AC-actions-label-task-details section 4: the email-details write (only on outcome "created") ──
-  /** Kind code of the last details step. Absent = the details step never ran for this record (e.g. the tasks created
-   *  before it existed, section 5). */
-  details?: DetailsState;
-  /** True once the block is on the task (AC-B.10: never written again). */
-  detailsAttached?: boolean;
-  /** Details writes ATTEMPTED so far (recorded BEFORE each write, AC-B.8). */
-  detailsAttempts?: number;
-  /** Terminal after DETAILS_MAX_ATTEMPTS failed writes (AC-B.7). */
-  detailsGaveUp?: boolean;
-  /** The matched label at creation (so a later label removal still names it, AC-B.19). The owner's own label. */
-  label?: string;
-}
-
-/** Details-step kind codes. Terminal: attached, no_task_id, not_open, unavailable, gave_up. */
-export type DetailsState = "pending" | "attempting" | "failed" | "attached" | "no_task_id" | "not_open" | "unavailable" | "gave_up";
-const DETAILS_TERMINAL: ReadonlySet<string> = new Set(["attached", "no_task_id", "not_open", "unavailable", "gave_up"]);
-
-/** Pure (AC-B.5/7/9/10/20): the details step never touches this record again. */
-export function detailsIsTerminal(r: AutoTaskRecord | null | undefined): boolean {
-  if (!r) return true;
-  return r.detailsAttached === true || r.detailsGaveUp === true || DETAILS_TERMINAL.has(String(r.details ?? "")) || (r.detailsAttempts ?? 0) >= DETAILS_MAX_ATTEMPTS;
-}
-
-/** Pure (sections 4 + 5, owner scope 2026-11-30): does the details step (retry / back-fill) act on this record? Only a
- *  CREATED record whose details are not terminal. A record the details step never ran for (the tasks created before
- *  it existed) is back-filled ONLY while its email currently carries a configured label; a record whose creating pass
- *  already started the step keeps going even if the label was removed since (AC-B.19). */
-export function detailsCandidate(r: Pick<LabelEmailRow, "record" | "categories">, labels: readonly string[]): boolean {
-  const rec = r.record;
-  if (!rec || rec.outcome !== "created" || !rec.done || detailsIsTerminal(rec)) return false;
-  if (rec.details === undefined) return !!matchedAutoTaskLabel(r.categories, labels);
-  return true;
-}
-
-/** The label pass's AI-wait inputs (AC section 3a), resolved once per pass by the server binding. */
-export interface AiWaitContext {
-  /** classifyEnabled(s, true). */
-  aiOn: boolean;
-  /** dailyCap - usedToday > 0 (the DAILY allowance; the per-pass limit is not a reason to stop waiting, E-6). */
-  capLeft: boolean;
-  /** ActionsSettings.labelAiWaitMinutes (0 = never wait). */
-  graceMinutes: number;
-  nowMs: number;
-}
-
-/** Pure (AC section 3a): WAIT iff no CURRENT verdict AND the classifier's own plan holds the email AND AI is on AND the
- *  daily cap has room AND the email arrived (item_at, not in the future) less than the grace period ago. */
-export function labelWaitsForAi(r: Pick<LabelEmailRow, "at" | "thread" | "inPlan">, w: AiWaitContext): boolean {
-  if (r.thread?.verdict) return false;
-  if (r.inPlan !== true || !w.aiOn || !w.capLeft) return false;
-  const graceMs = (Number.isFinite(w.graceMinutes) ? Math.max(0, w.graceMinutes) : 0) * 60_000;
-  if (!graceMs) return false;
-  const at = typeof r.at === "string" ? Date.parse(r.at) : NaN;
-  if (!Number.isFinite(at) || at > w.nowMs) return false;
-  return w.nowMs - at < graceMs;
 }
 
 export type AutoTaskOutcome =
@@ -149,16 +78,9 @@ export interface LabelEmailRow {
   thread?: {
     /** The conversation key (the needs-you judge's proposal ref). */
     conversationKey: string | null;
-    /** The thread's CURRENT stored verdict (verdictIsCurrent), or null. `reason` feeds the AI note only when open. */
-    verdict: (Pick<ActionVerdict, "status" | "todo" | "proposalId" | "onBoard"> & Partial<Pick<ActionVerdict, "reason">>) | null;
+    /** The thread's CURRENT stored verdict (verdictIsCurrent), or null. */
+    verdict: Pick<ActionVerdict, "status" | "todo" | "proposalId" | "onBoard"> | null;
   };
-  /** AC 3a `inPlan`: a message of a unit the CLASSIFIER itself iterates (threadUnits with the owner's real settings). */
-  inPlan?: boolean;
-  /** AC 4a: the stored sender / received time (content.from, content.receivedAt). Read only to build the block. */
-  from?: { name: string | null; address: string | null } | null;
-  receivedAt?: string | null;
-  /** AC-B.20: the stored content was purged (the details step never builds a block from nothing). */
-  purged?: boolean;
 }
 
 export interface LabelAutoTaskDeps {
@@ -176,16 +98,6 @@ export interface LabelAutoTaskDeps {
   /** Verifier F-6: wall clock + the pass deadline. No new create starts at or after it; the rest are DEFERRED. */
   nowMs?(): number;
   deadlineMs?: number;
-  /** AC section 3: the AI-wait inputs. Absent = never wait (the behaviour before AC-actions-label-task-details). */
-  aiWait?: AiWaitContext;
-  /** AC section 4: write ONLY the description of journey task `taskId` (journey update_task with {task_id,
-   *  description}). Resolves true on success, false on a refusal; may throw. Absent = no details step at all. */
-  updateTaskDescription?(taskId: string, description: string): Promise<boolean>;
-  /** AC 4a: the owner's resolved zone for the Received line. */
-  timeZone?: string;
-  /** Sections 4 (retries) + 5 (back-fill): the email rows whose RECORD says created and whose details are not yet
-   *  terminal, selected by record (not by the labelled-row loader, AC-B.19), threads attached. */
-  detailsRows?: readonly LabelEmailRow[];
 }
 
 export interface LabelAutoTaskResult {
@@ -198,12 +110,6 @@ export interface LabelAutoTaskResult {
   gaveUp: number;
   skippedDone: number;
   deferred: number;
-  /** AC-A.1: labelled emails waiting for the AI's verdict this pass (nothing written for them). */
-  waiting: number;
-  /** AC section 4 counts. */
-  detailsAttached: number;
-  detailsFailed: number;
-  detailsSkipped: number;
   /** Kind codes of failures, e.g. "autotask:board_read_failed" (counts only, never text). */
   kinds: Record<string, number>;
 }
@@ -235,9 +141,8 @@ export function rowTaskTitle(r: Pick<LabelEmailRow, "subject" | "thread">): stri
  * is isolated (AC-3.31); a failure is counted by kind and retried next pass, bounded by AUTO_TASK_MAX_ATTEMPTS.
  */
 export async function runLabelAutoTask(owner: string, owners: string[], rows: readonly LabelEmailRow[], labels: readonly string[], deps: LabelAutoTaskDeps): Promise<LabelAutoTaskResult> {
-  const res: LabelAutoTaskResult = { matched: 0, created: 0, onBoard: 0, decided: 0, metaGuard: 0, failed: 0, gaveUp: 0, skippedDone: 0, deferred: 0, waiting: 0, detailsAttached: 0, detailsFailed: 0, detailsSkipped: 0, kinds: {} };
+  const res: LabelAutoTaskResult = { matched: 0, created: 0, onBoard: 0, decided: 0, metaGuard: 0, failed: 0, gaveUp: 0, skippedDone: 0, deferred: 0, kinds: {} };
   if (!labels.length) return res;
-  const kind = (k: string) => (res.kinds[`autotask:${k}`] = (res.kinds[`autotask:${k}`] ?? 0) + 1);
   const todo: { row: LabelEmailRow; label: string }[] = [];
   for (const row of rows) {
     const label = matchedAutoTaskLabel(row.categories, labels);
@@ -247,19 +152,9 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
       res.skippedDone++;
       continue;
     }
-    // AC-A.1 / A.13 / A.14 (section 3a): the classifier can still judge this email -> WAIT. No record, no attempt, no
-    // share of the per-pass approvals, and a failed board read charges it nothing (it would not have acted).
-    if (deps.aiWait && labelWaitsForAi(row, deps.aiWait)) {
-      res.waiting++;
-      kind("waiting_for_ai");
-      continue;
-    }
     todo.push({ row, label });
   }
-  // Sections 4 / 5: the details step's own selection (retries and the back-fill), by RECORD. Never a row this pass
-  // just acted on (its record was written above, and the creating pass already did its write).
-  const detailsTodo = deps.updateTaskDescription ? (deps.detailsRows ?? []).filter((r) => detailsCandidate(r, labels)) : [];
-  if (!todo.length && !detailsTodo.length) return res;
+  if (!todo.length) return res;
 
   // RTL-6 (owner default 2026-11-28, AC-3.21 note): ONCE PER CONVERSATION. Every proposal a sibling email of the same
   // conversation already resolved to is looked up; any decided/approved one stops this email, any title.
@@ -282,8 +177,7 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
   const pastDeadline = () => deps.deadlineMs !== undefined && !!deps.nowMs && deps.nowMs() >= deps.deadlineMs;
 
   // AC-3.28: ONE board read per pass; a failed read creates NOTHING this pass (fail closed: no human in the loop).
-  // AC-P.2: the SAME read serves creation and the details step (its `description` feeds AC-B.11 / AC-B.12).
-  let board: Array<{ id: string; title: string; description?: string | null }> | null = null;
+  let board: Array<{ id: string; title: string }> | null = null;
   try {
     board = await deps.openTasks();
   } catch {
@@ -306,71 +200,12 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
     }
     await save(row, { proposalId: pid ?? row.record?.proposalId ?? null, attempts, done: false, ...(gaveUp ? { gaveUp: true } : {}), outcome: gaveUp ? "gave_up" : kind });
   };
-  const closeConv = (row: LabelEmailRow, outcome: AutoTaskOutcome, pid: string | null) => {
+  const finish = async (row: LabelEmailRow, outcome: AutoTaskOutcome, pid: string | null) => {
     // V-1: every terminal "it is (or was) a task" outcome closes the conversation for the rest of this pass. The meta
     // guard does not: nothing was added to the board.
     const ck = rowConversationKey(row);
     if (ck && outcome !== "meta_guard" && !convTasked.has(ck)) convTasked.set(ck, pid);
-  };
-  const finish = async (row: LabelEmailRow, outcome: AutoTaskOutcome, pid: string | null, extra: Partial<AutoTaskRecord> = {}) => {
-    closeConv(row, outcome, pid);
-    await save(row, { proposalId: pid, attempts: row.record?.attempts ?? 0, done: true, outcome, ...extra });
-  };
-
-  // ── Section 4: the details write (fixed text, no model call), shared by the creating pass and the retry step ──
-  let detailsWrites = 0;
-  const touched = new Set<string>();
-  const detailsRoom = () => detailsWrites < DETAILS_PER_PASS && !pastDeadline();
-  const blockFor = (row: LabelEmailRow, label: string) => {
-    const v = row.thread?.verdict ?? null;
-    return buildEmailDetailsBlock({
-      label,
-      from: row.from ?? null,
-      subject: row.subject,
-      receivedAt: row.receivedAt ?? null,
-      itemAt: row.at,
-      timeZone: deps.timeZone ?? "America/New_York",
-      // Q-3: the AI note only for a CURRENT open verdict (a `none` reason argues against the task he labelled).
-      aiNote: v && v.status === "open" ? v.reason ?? null : null,
-    });
-  };
-  const detailsTerminal = async (row: LabelEmailRow, base: AutoTaskRecord, state: Extract<DetailsState, "no_task_id" | "not_open" | "unavailable">) => {
-    res.detailsSkipped++;
-    kind(`details_${state}`);
-    await save(row, { ...base, details: state });
-  };
-  /** Record-then-act (AC-B.8): the attempt is persisted BEFORE the write; no record -> no write. A failure never
-   *  touches the task, the proposal or `done` (AC-B.6); it only spends one of DETAILS_MAX_ATTEMPTS (AC-B.7). */
-  const writeDetails = async (row: LabelEmailRow, base: AutoTaskRecord, taskId: string, description: string): Promise<void> => {
-    const n = (base.detailsAttempts ?? 0) + 1;
-    const attempting: AutoTaskRecord = { ...base, details: "attempting", detailsAttempts: n };
-    try {
-      await deps.saveRecord(row.sourceItemId, attempting);
-    } catch {
-      res.detailsFailed++;
-      kind("details_record_failed");
-      // The creating pass's record must still say created (retryable details); best effort, as every other save.
-      if (base.details === "pending") await save(row, base);
-      return;
-    }
-    detailsWrites++;
-    let ok = false;
-    try {
-      ok = (await deps.updateTaskDescription!(taskId, description)) === true;
-    } catch {
-      ok = false;
-    }
-    if (ok) {
-      res.detailsAttached++;
-      await save(row, { ...attempting, details: "attached", detailsAttached: true });
-      return;
-    }
-    // AC-D.3: only the kind code; journey's error / output is never read or logged here.
-    res.detailsFailed++;
-    kind("details_failed");
-    const gave = n >= DETAILS_MAX_ATTEMPTS;
-    if (gave) kind("details_gave_up");
-    await save(row, { ...attempting, details: gave ? "gave_up" : "failed", ...(gave ? { detailsGaveUp: true } : {}) });
+    await save(row, { proposalId: pid, attempts: row.record?.attempts ?? 0, done: true, outcome });
   };
 
   let approvals = 0;
@@ -484,28 +319,7 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
           res.created++;
           // AC-6.3: a second labelled email in the same pass sees the task just created.
           board.push({ id: r.row.taskId ?? `new:${pid}`, title: r.row.title });
-          touched.add(row.sourceItemId);
-          if (!deps.updateTaskDescription) {
-            await finish(row, "created", pid);
-            continue;
-          }
-          const taskId = r.row.taskId;
-          const base: AutoTaskRecord = { proposalId: pid, attempts: row.record?.attempts ?? 0, done: true, outcome: "created", label, details: "pending", detailsAttempts: 0 };
-          if (!taskId) {
-            // AC-B.5 / E-22: journey's dedup skipped the create (or its output did not parse): the id is unknowable, and
-            // a title lookup could hit some other task. Terminal, never retried.
-            closeConv(row, "created", pid);
-            await detailsTerminal(row, base, "no_task_id");
-            continue;
-          }
-          if (!detailsRoom()) {
-            // AC-B.17: past the deadline / per-pass cap -> deferred, not charged; the retry step picks it up next pass.
-            await finish(row, "created", pid, { label, details: "pending", detailsAttempts: 0 });
-            continue;
-          }
-          closeConv(row, "created", pid);
-          // Q-2: on the creating pass the block REPLACES journey's seconds-old parser text (AC-B.12).
-          await writeDetails(row, base, taskId, detailsDescription(blockFor(row, label), null, true));
+          await finish(row, "created", pid);
         }
         continue;
       }
@@ -525,70 +339,6 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
       await fail(row, "store_failed", row.record?.proposalId ?? null);
     }
   }
-
-  // ── Sections 4 + 5: details retries and the back-fill of already-created tasks. Same lock, same deadline, same ONE
-  // board read (AC-P.2). A task is written only while its id is in that read (open = not DONE / completed; BLOCKED
-  // counts as open): journey would write a DONE task's description, so the gate is Huddle's (M-6, AC-B.9).
-  const retries = detailsTodo.filter((r) => !touched.has(r.sourceItemId));
-  if (retries.length && deps.updateTaskDescription) {
-    if (!board) {
-      // AC-B.9: board read failed -> 0 details writes, nothing charged.
-      res.kinds["autotask:details_board_read_failed"] = retries.length;
-      return res;
-    }
-    const pids = [...new Set(retries.map((r) => r.record?.proposalId).filter((x): x is string => !!x))];
-    let taskIdOf: Map<string, string | null>;
-    try {
-      taskIdOf = new Map((pids.length ? await deps.store.getMany(owners, pids) : []).map((p) => [p.id, p.taskId ?? null]));
-    } catch {
-      kind("details_lookup_failed");
-      return res;
-    }
-    const openById = new Map(board.map((t) => [t.id, t]));
-    for (const row of retries) {
-      if (!detailsRoom()) {
-        kind("details_deferred");
-        continue;
-      }
-      const rec = row.record!;
-      try {
-        const taskId = rec.proposalId ? taskIdOf.get(rec.proposalId) ?? null : null;
-        // AC-C.5: no recorded task id -> terminal (never matched by title: a title match could be a different task).
-        if (!taskId) {
-          await detailsTerminal(row, rec, "no_task_id");
-          continue;
-        }
-        // AC-B.20: content purged -> never a partial block, never a block from another email.
-        if (row.purged) {
-          await detailsTerminal(row, rec, "unavailable");
-          continue;
-        }
-        const task = openById.get(taskId);
-        // AC-B.9 / AC-C.4: not in the open read (completed, deleted, beyond the read's limit) -> terminal, never later.
-        if (!task) {
-          await detailsTerminal(row, rec, "not_open");
-          continue;
-        }
-        // AC-B.11: a crash after a successful write -> the block is already there; record it, write nothing.
-        if (startsWithEmailDetails(task.description)) {
-          res.detailsAttached++;
-          kind("details_already_attached");
-          await save(row, { ...rec, details: "attached", detailsAttached: true });
-          continue;
-        }
-        const label = matchedAutoTaskLabel(row.categories, labels) ?? rec.label ?? null;
-        if (!label) {
-          await detailsTerminal(row, rec, "unavailable");
-          continue;
-        }
-        // AC-B.12: not the creating pass -> the owner's (or journey's) existing text is kept below the block.
-        await writeDetails(row, { ...rec, label }, taskId, detailsDescription(blockFor(row, label), task.description ?? null, false));
-      } catch {
-        res.detailsFailed++;
-        kind("details_failed");
-      }
-    }
-  }
   return res;
 }
 
@@ -596,22 +346,13 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
 export function readAutoTaskRecord(raw: unknown): AutoTaskRecord | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
-  const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
-  const attempts = count(o.attempts);
-  // AC-R.2: an OLD record (no details fields) reads as details-not-attached with 0 details attempts; a new record
-  // round-trips every details field. Unknown details kinds are dropped (absent), never guessed.
-  const DETAILS_KINDS: readonly string[] = ["pending", "attempting", "failed", "attached", "no_task_id", "not_open", "unavailable", "gave_up"];
+  const attempts = typeof o.attempts === "number" && Number.isFinite(o.attempts) && o.attempts >= 0 ? Math.floor(o.attempts) : 0;
   return {
     proposalId: typeof o.proposalId === "string" && o.proposalId ? o.proposalId : null,
     attempts,
     done: o.done === true,
     ...(o.gaveUp === true ? { gaveUp: true } : {}),
     outcome: typeof o.outcome === "string" ? (o.outcome as AutoTaskOutcome) : "create_failed",
-    ...(typeof o.details === "string" && DETAILS_KINDS.includes(o.details) ? { details: o.details as DetailsState } : {}),
-    ...(o.detailsAttached === true ? { detailsAttached: true } : {}),
-    ...(o.detailsAttempts !== undefined ? { detailsAttempts: count(o.detailsAttempts) } : {}),
-    ...(o.detailsGaveUp === true ? { detailsGaveUp: true } : {}),
-    ...(typeof o.label === "string" && o.label ? { label: o.label.slice(0, 100) } : {}),
   };
 }
 

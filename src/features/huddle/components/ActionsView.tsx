@@ -48,7 +48,6 @@ import {
   CORRECTION_REASONS,
   CORRECTION_TEXT_MAX,
   DAILY_CAP_MAX,
-  LABEL_AI_WAIT_MAX,
   HIDEABLE_CATEGORIES,
   HIDEABLE_CATEGORY_LABEL,
   HELD_GROUP_LABEL,
@@ -1102,26 +1101,6 @@ function WhatShows({
           data-testid="actions-autotask-labels"
           className="mt-1 w-full max-w-sm resize-y rounded border border-hairline bg-background px-1.5 py-0.5 text-xs"
         />
-      </label>
-      {/* Owner 2026-11-30: a labelled email waits (up to this long after it arrived) for the AI's to-do, so the task's
-          title is the AI's to-do instead of the subject. 0 = add at once with the subject. Same row, same save.
-          ACs: docs/qc-evidence/AC-actions-label-task-details.md AC-A.9 */}
-      <label className={label} data-testid="actions-label-ai-wait-field">
-        Wait for the AI&rsquo;s to-do
-        <input
-          type="number"
-          min={0}
-          max={LABEL_AI_WAIT_MAX}
-          key={settings.labelAiWaitMinutes}
-          defaultValue={settings.labelAiWaitMinutes}
-          onBlur={(e) => {
-            const n = Math.floor(Number(e.target.value));
-            if (Number.isFinite(n) && n !== settings.labelAiWaitMinutes) onChange({ ...settings, labelAiWaitMinutes: Math.max(0, Math.min(LABEL_AI_WAIT_MAX, n)) });
-          }}
-          data-testid="actions-label-ai-wait"
-          className="w-20 rounded border border-hairline bg-background px-1.5 py-0.5 text-xs tabular-nums"
-        />
-        <span className="text-muted-foreground">minutes after the email arrives (0 = add it at once with the subject)</span>
       </label>
       <p className={head}>Sources</p>
       {(["email", "teams", "meeting"] as const).map((s) => (

@@ -21,8 +21,7 @@
 // catalog router and the produce path all call; and loadOpenTaskTitles now fails open LOUDLY.
 // Log: .claude/IMPL-create-dedup.md.
 //
-// Deliberately import-light (capabilities.ts + the dependency-free scoring.ts and actions/email-details-block.ts
-// only, everything else
+// Deliberately import-light (capabilities.ts + the dependency-free scoring.ts only, everything else
 // dynamic) so the voice server module does not drag the turn engine's graph in behind it.
 
 import { capabilityOwnerFor } from "../capabilities";
@@ -30,7 +29,6 @@ import { capabilityOwnerFor } from "../capabilities";
 // so every existing `import { normalizeTaskTitle } from "./tasks/create-task-core"` keeps working and
 // there is no second definition to drift. See scoring.ts for the rule (OQ-7).
 import { normalizeTaskTitle } from "./scoring";
-import { stripEmailDetailsBlock } from "../actions/email-details-block";
 export { normalizeTaskTitle };
 
 // Grammatical filler only, so the comparison below is about the words that carry meaning.
@@ -104,9 +102,7 @@ export function matchOpenTitle(
   if (!descriptions) return null;
   for (const t of titles) {
     if (t.split(" ").length < 2 || !key.startsWith(`${t} `)) continue;
-    // AC-actions-label-task-details AC-B.13: the Outlook-label auto-task's email-details block (sender, subject, AI
-    // note) is NOT the owner's words; rule 2 reads only what follows it, exactly as it read the description before.
-    const desc = stripEmailDetailsBlock(descriptions.get(t) ?? "");
+    const desc = descriptions.get(t);
     if (!desc) continue;
     // A description that draws a contrast ("about the crown, not the cleaning", "Mom will book her own") may
     // CONTAIN the new task's words while excluding them, so it never proves a duplicate (verify loop 8 C8).

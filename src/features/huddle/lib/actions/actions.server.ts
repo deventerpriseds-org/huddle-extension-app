@@ -24,10 +24,8 @@ import {
   resolveActionsSettings,
   keepStoredAlertSkipSubjects,
   keepStoredAutoTaskLabels,
-  keepStoredLabelAiWait,
   payloadLacksAlertSkipList,
   payloadLacksAutoTaskLabels,
-  payloadLacksLabelAiWait,
   withItemCorrection,
   withItemUndo,
   selectActionItems,
@@ -40,7 +38,7 @@ import {
 import { buildCandidates, classifyCallsLeft, currentlyJudgedKeys, runClassify, runReportClassify, inMemoryWrites, type ClassifyDeps, type ThreadTx, type ClassifyResult, type MeetingProposalLite, type ProposalLite, type ThreadUnit } from "./pipeline";
 import { actOnHeldItem, proposeOpenVerdict, threadUnits, type HeldAction, type HeldActResult, type HeldCandidate } from "./pipeline";
 import { verdictIsCurrent } from "./pipeline";
-import { readAutoTaskRecord, runLabelAutoTask, type AiWaitContext, type AutoTaskRecord, type LabelAutoTaskDeps, type LabelAutoTaskResult, type LabelEmailRow } from "./label-autotask";
+import { readAutoTaskRecord, runLabelAutoTask, type AutoTaskRecord, type LabelAutoTaskDeps, type LabelAutoTaskResult, type LabelEmailRow } from "./label-autotask";
 
 /** The feed config when the correspondence ingest is on (the Actions view reads what the ingest stored). */
 export function actionsConfig(): (OneDriveFeedsConfig & { owner: string }) | null {
@@ -190,22 +188,13 @@ export function runActionsClassify(): Promise<ClassifyResult | null> {
       // F4 / X-6: the resolved "Names that are you" decide Teams owner identity in every pass.
       const assembled = assembleLedgerPlan(data, cfg, actionsWindowStartMs(now, s), s.ownNames);
       const verdicts = await loadVerdicts(owners);
-      // AC-actions-label-task-details AC-P.3: "used today" is read ONCE per heartbeat (only when the AI is on), before
-      // the label pass, which needs it to know whether the classifier can still judge a labelled email (3a). The
-      // classify pass below caps on the SAME number. A failed read: the label pass does not wait (today's behaviour)
-      // and the classify pass fails exactly as before.
-      const aiOn = classifyEnabled(s, true);
-      let usedRead: { used: number } | { error: unknown } | null = null;
-      if (aiOn) usedRead = await usedTodayFor(cfg.ownerLogins, now, s.timeZone).then((used) => ({ used }), (error: unknown) => ({ error }));
-      // AC-actions-label-autotask: the Outlook-label auto-task runs in the SAME heartbeat pass, BEFORE the classify
-      // pass. It makes no model call (AC-3.8); the AI switch and cap decide only whether it WAITS (AC-A.7).
-      // Isolated: a throw never stops the classify pass (AC-3.31).
-      await runLabelAutoTaskPass(cfg, s, assembled, verdicts, owners, Date.now(), {}, { usedToday: usedRead && "used" in usedRead ? usedRead.used : null }).catch((e) => console.error("[actions] autotask failed", e instanceof Error ? e.name : "error"));
-      if (!aiOn) return null;
+      // AC-actions-label-autotask: the Outlook-label auto-task runs in the SAME heartbeat pass, BEFORE the AI switch
+      // and cap (it makes no model call, AC-3.8). Isolated: a throw never stops the classify pass (AC-3.31).
+      await runLabelAutoTaskPass(cfg, s, assembled, verdicts, owners).catch((e) => console.error("[actions] autotask failed", e instanceof Error ? e.name : "error"));
+      if (!classifyEnabled(s, true)) return null;
       // Loop-2 D-1: only verdicts judged at the current classifier-input version are skipped; older ones re-judge.
       const judged = currentlyJudgedKeys(verdicts);
-      if (!usedRead || "error" in usedRead) throw usedRead && "error" in usedRead ? usedRead.error : new Error("used_today_unread");
-      const used = usedRead.used;
+      const used = await usedTodayFor(cfg.ownerLogins, now, s.timeZone);
       const left = classifyCallsLeft(used, s.dailyCap);
       const res = await runClassify(assembled, s, judged, left, { ...(await classifyDepsFor(cfg.owner, owners)), nowMs: () => Date.now(), deadlineMs: now + CLASSIFY_BUDGET_MS });
       if (res.calls || res.meetingRows || res.failures)
@@ -288,65 +277,16 @@ export async function loadAutoTasked(owners: readonly string[]): Promise<Map<str
 /** The stored email rows a label pass may act on: source 'email' only (Sent / Teams never, AC-1.9 / AC-6.1), content
  *  not purged (AC-3.24), and a non-empty stored categories list. `status` is not read (AC-4.3). */
 export async function loadLabelRows(owners: readonly string[]): Promise<Array<Omit<LabelEmailRow, "thread">>> {
-  const r = await getSharedPool().query<LedgerLabelRow>(
+  const r = await getSharedPool().query<{ id: string; item_at: Date | null; subject: string | null; categories: unknown; autotask: unknown; thread_id: string | null }>(
     `SELECT source_item_id AS id, item_at, content->>'subject' AS subject, content->'categories' AS categories, result_ids->'autotask' AS autotask,
-            thread_id, content->'from' AS from_, content->>'receivedAt' AS received_at, false AS purged
+            thread_id
        FROM chat.correspondence_ledger
       WHERE owner_email = ANY($1::text[]) AND source = 'email' AND content IS NOT NULL AND content_purged_at IS NULL
         AND jsonb_typeof(content->'categories') = 'array' AND jsonb_array_length(content->'categories') > 0
       LIMIT 2000`,
     [owners],
   );
-  return r.rows.map(labelRowOf);
-}
-
-interface LedgerLabelRow {
-  id: string;
-  item_at: Date | null;
-  subject: string | null;
-  categories: unknown;
-  autotask: unknown;
-  thread_id: string | null;
-  from_: unknown;
-  received_at: string | null;
-  purged: boolean;
-}
-
-/** Pure: one ledger read row -> a label row (the stored sender is read only to build the details block, AC 4a). */
-function labelRowOf(x: LedgerLabelRow): Omit<LabelEmailRow, "thread"> {
-  const f = x.from_ && typeof x.from_ === "object" && !Array.isArray(x.from_) ? (x.from_ as Record<string, unknown>) : null;
-  const str = (v: unknown) => (typeof v === "string" ? v : null);
-  return {
-    sourceItemId: x.id,
-    at: x.item_at ? x.item_at.toISOString() : null,
-    subject: x.subject,
-    categories: x.categories,
-    record: readAutoTaskRecord(x.autotask),
-    threadId: x.thread_id ?? null,
-    from: f ? { name: str(f.name), address: str(f.address) } : null,
-    receivedAt: x.received_at ?? null,
-    purged: x.purged === true,
-  };
-}
-
-/** AC-actions-label-task-details sections 4 + 5: the email rows whose RECORD says created and whose details step is
- *  not terminal -- selected by record, NOT by the non-empty-categories filter (AC-B.19, M-9), purged rows included so
- *  they can be closed as unavailable (AC-B.20). The pure detailsCandidate() applies the owner's label scope. */
-export async function loadDetailsRows(owners: readonly string[]): Promise<Array<Omit<LabelEmailRow, "thread">>> {
-  const r = await getSharedPool().query<LedgerLabelRow>(
-    `SELECT source_item_id AS id, item_at, content->>'subject' AS subject, content->'categories' AS categories, result_ids->'autotask' AS autotask,
-            thread_id, content->'from' AS from_, content->>'receivedAt' AS received_at,
-            (content IS NULL OR content_purged_at IS NOT NULL) AS purged
-       FROM chat.correspondence_ledger
-      WHERE owner_email = ANY($1::text[]) AND source = 'email' AND result_ids ? 'autotask'
-        AND result_ids->'autotask'->>'outcome' = 'created'
-        AND COALESCE(result_ids->'autotask'->>'detailsAttached', 'false') <> 'true'
-        AND COALESCE(result_ids->'autotask'->>'details', '') NOT IN ('attached', 'no_task_id', 'not_open', 'unavailable', 'gave_up')
-      ORDER BY item_at NULLS LAST
-      LIMIT 200`,
-    [owners],
-  );
-  return r.rows.map(labelRowOf);
+  return r.rows.map((x) => ({ sourceItemId: x.id, at: x.item_at ? x.item_at.toISOString() : null, subject: x.subject, categories: x.categories, record: readAutoTaskRecord(x.autotask), threadId: x.thread_id ?? null }));
 }
 
 /** Verifier V-2: EVERY email ledger row in the owner's scope that carries a result_ids.autotask record with a proposal,
@@ -385,19 +325,7 @@ export function attachThreads(rows: ReadonlyArray<Omit<LabelEmailRow, "thread">>
     const cur = v && verdictIsCurrent(v, u.itemKey, u.source) ? v : null;
     for (const m of u.email.messages) byId.set(stripFeedId(m.id), { conversationKey: u.email.key ?? null, verdict: cur });
   }
-  // AC-actions-label-task-details 3a / M-2: "will the classifier judge it?" is decided on the classifier's OWN unit set
-  // (threadUnits with the owner's REAL settings, exactly what runClassify iterates) -- never on the email-forced set
-  // above, or an email the classifier will never see (email source off, owner-only thread, outside the window) would
-  // wait for a judgement that cannot come.
-  const inPlan = classifierEmailIds(assembled, s);
-  return rows.map((r) => ({ ...r, inPlan: inPlan.has(r.sourceItemId), ...(byId.has(r.sourceItemId) ? { thread: byId.get(r.sourceItemId)! } : {}) }));
-}
-
-/** Pure (AC 3a `inPlan`): the email ledger ids of every message of every unit runClassify iterates. */
-export function classifierEmailIds(assembled: AssembledLedgerPlan, s: ActionsSettings): Set<string> {
-  const out = new Set<string>();
-  for (const u of threadUnits(assembled, s).units) if (u.email) for (const m of u.email.messages) out.add(stripFeedId(m.id));
-  return out;
+  return rows.map((r) => ({ ...r, ...(byId.has(r.sourceItemId) ? { thread: byId.get(r.sourceItemId)! } : {}) }));
 }
 
 /** Verifier loop-2 F-3: the advisory-lock key that makes the WHOLE label pass single-flight across server instances. */
@@ -436,56 +364,36 @@ export async function withLabelAutoTaskLock<T>(fn: () => Promise<T>, pool: Label
 
 /** Test seam only: replaces the journey-facing parts of the pass's deps (the real store / SQL / lock stay). */
 export interface LabelAutoTaskPassOverrides {
-  deps?: Partial<Pick<LabelAutoTaskDeps, "openTasks" | "createTask" | "metaGuard" | "updateTaskDescription">>;
+  deps?: Partial<Pick<LabelAutoTaskDeps, "openTasks" | "createTask" | "metaGuard">>;
   lockPool?: LabelLockPool;
 }
 
-/** AC-actions-label-task-details 3a: the heartbeat's inputs to the AI wait. `usedToday` is the SAME number the classify
- *  pass caps on (read once per heartbeat, AC-P.3); null = it could not be read (then the pass never waits: the
- *  behaviour before this change). */
-export interface LabelAutoTaskPassContext {
-  usedToday?: number | null;
-}
-
-/** Pure (AC 3a): the AI-wait context from the resolved settings + today's used model calls. */
-export function aiWaitFor(s: ActionsSettings, usedToday: number | null | undefined, nowMs: number): AiWaitContext {
-  const aiOn = classifyEnabled(s, true);
-  const capLeft = typeof usedToday === "number" && Number.isFinite(usedToday) && s.dailyCap - usedToday > 0;
-  return { aiOn, capLeft, graceMinutes: s.labelAiWaitMinutes, nowMs };
-}
-
-/** The heartbeat's label auto-task step. Counts-only log (AC-1.10 / AC-3.30 / AC-D.1). */
-export async function runLabelAutoTaskPass(cfg: OneDriveFeedsConfig & { owner: string }, s: ActionsSettings, assembled: AssembledLedgerPlan, verdicts: ReadonlyMap<string, ActionVerdict>, owners: string[], startMs: number = Date.now(), overrides: LabelAutoTaskPassOverrides = {}, ctx: LabelAutoTaskPassContext = {}): Promise<LabelAutoTaskResult | null> {
+/** The heartbeat's label auto-task step. Counts-only log (AC-1.10 / AC-3.30). */
+export async function runLabelAutoTaskPass(cfg: OneDriveFeedsConfig & { owner: string }, s: ActionsSettings, assembled: AssembledLedgerPlan, verdicts: ReadonlyMap<string, ActionVerdict>, owners: string[], startMs: number = Date.now(), overrides: LabelAutoTaskPassOverrides = {}): Promise<LabelAutoTaskResult | null> {
   if (!s.autoTaskLabels.length) return null;
   // F-3: the row load, the conversation map and every create sit INSIDE the cross-instance lock, so a second instance's
   // next pass reads the first one's records. Lock held elsewhere -> null; lock query fails -> throws, nothing created.
-  // AC-B.17: the details step (retries + back-fill) runs inside the SAME lock and deadline.
   const res = await withLabelAutoTaskLock(async () => {
     const rows = attachThreads(await loadLabelRows(owners), assembled, s, verdicts);
-    const detailsRows = attachThreads(await loadDetailsRows(owners), assembled, s, verdicts);
-    if (!rows.length && !detailsRows.length) return null;
+    if (!rows.length) return null;
     // V-2: an unreadable conversation map throws here, so the pass creates nothing (fail closed, like the board read).
     const priorConversations = await loadAutoTaskConversations(owners);
     const { pgProposalStore } = await import("../proposals/proposals-store.server");
-    const { approveDepsFor, taskDescriptionWriterFor } = await import("../proposals/proposals.server");
+    const { approveDepsFor } = await import("../proposals/proposals.server");
     return runLabelAutoTask(cfg.owner, owners, rows, s.autoTaskLabels, {
       store: pgProposalStore,
       ...approveDepsFor({ entra_email: cfg.owner }),
-      updateTaskDescription: taskDescriptionWriterFor({ entra_email: cfg.owner }),
       ...overrides.deps,
       saveRecord: (id, rec) => saveAutoTaskRecord(owners, id, rec),
       priorConversations,
       nowMs: () => Date.now(),
       deadlineMs: startMs + LABEL_AUTOTASK_BUDGET_MS,
-      aiWait: aiWaitFor(s, ctx.usedToday ?? null, Date.now()),
-      timeZone: s.timeZone,
-      detailsRows,
     });
   }, overrides.lockPool);
   if (!res) return null;
-  if (res.matched || res.detailsAttached || res.detailsFailed || res.detailsSkipped)
+  if (res.matched)
     console.log(
-      `[actions] autotask matched=${res.matched} created=${res.created} on_board=${res.onBoard} decided=${res.decided} meta_guard=${res.metaGuard} failed=${res.failed} gave_up=${res.gaveUp} done=${res.skippedDone} deferred=${res.deferred} waiting=${res.waiting} details_attached=${res.detailsAttached} details_failed=${res.detailsFailed} details_skipped=${res.detailsSkipped}${Object.keys(res.kinds).length ? ` kinds=${Object.entries(res.kinds).map(([k, n]) => `${k}=${n}`).join(",")}` : ""}`,
+      `[actions] autotask matched=${res.matched} created=${res.created} on_board=${res.onBoard} decided=${res.decided} meta_guard=${res.metaGuard} failed=${res.failed} gave_up=${res.gaveUp} done=${res.skippedDone} deferred=${res.deferred}${Object.keys(res.kinds).length ? ` kinds=${Object.entries(res.kinds).map(([k, n]) => `${k}=${n}`).join(",")}` : ""}`,
     );
   return res;
 }
@@ -731,16 +639,14 @@ export async function saveActionsSettings(caller: { entra_object_id?: string; en
   }
   // 2026-11-28 (AC-3.4): the same carry-over (and the same refuse-on-read-failure) for "Outlook labels that create a
   // task". The stored row is read once: only when the block above did not already read it.
-  // 2026-11-30 (AC-actions-label-task-details AC-A.9): the same for the label pass's AI wait (a stale tab that never
-  // knew the field must not reseed the owner's saved minutes). Still at most ONE read of the stored row.
-  if ((payloadLacksAutoTaskLabels(raw) || payloadLacksLabelAiWait(raw)) && !payloadLacksAlertSkipList(raw)) {
+  if (payloadLacksAutoTaskLabels(raw) && !payloadLacksAlertSkipList(raw)) {
     try {
       stored = await getActionsSettingsRaw(cfg.owner);
     } catch {
       return { ok: false, error: "Couldn't read your saved settings, so nothing was changed. Try again." };
     }
   }
-  raw = keepStoredLabelAiWait(keepStoredAutoTaskLabels(raw, stored), stored);
+  raw = keepStoredAutoTaskLabels(raw, stored);
   const s =resolveActionsSettings(keepStoredAlertSkipSubjects(raw, stored), ownNamesSeed(cfg));
   await setActionsSettingsRaw(cfg.owner, s);
   return { ok: true, settings: s };
