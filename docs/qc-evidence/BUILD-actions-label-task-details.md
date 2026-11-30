@@ -76,3 +76,58 @@ EVIDENCE:      branch claude_actions-label-task-details, base 51949575 (AC commi
     correspondence-ingest 196, meeting-triage 69, needs-you 77, redteam-correspondence 77, report-saves-verdicts 39,
     task-proposals 199, actions-view-server 63, correspondence-ledger-sql 87, meeting-triage-server 7; `bun test`
     inbound-alert-exclusions + one-request-one-task + raw-create-dedup + timeout-no-rerun 161 pass. Typecheck clean.
+  - Pushed fbd66eca.
+
+## Mutation proofs (`mutate.sh <file> <anchor> <replacement> "bun scripts/actions-view.test.ts" <test name>`)
+Every row: exit 0 = FIRED with an EQUIVALENT comment-only control, unless stated. Anchors were files (scratchpad).
+
+| id | defect reinstated | file | named test | result |
+|---|---|---|---|---|
+| M01 | wait branch removed | label-autotask.ts | LTD-AC-A.1 GUARD | FIRED (control EQUIVALENT) |
+| M02 | wait with no grace bound | label-autotask.ts | LTD-AC-A.4 GUARD | FIRED (control EQUIVALENT) |
+| M03 | not_checked uses the stored to-do as title | label-autotask.ts | LTD-E-18 / AC-A.5 GUARD | FIRED (control EQUIVALENT) |
+| M04 | inPlan from attachThreads' email-forced units | actions.server.ts | LTD-AC-A.7(c) GUARD | FIRED (control EQUIVALENT) |
+| M05 | stored grace 0 reseeded to 60 | actions.ts | LTD-AC-A.9 GUARD | FIRED (control EQUIVALENT) |
+| M06 | stale verdict used | actions.server.ts | LTD-E-20 / E-21 / AC-A.10 / AC-A.11 GUARD | FIRED (control EQUIVALENT) |
+| M07 | creating-pass details write dropped | label-autotask.ts | LTD-AC-B.1 GUARD | FIRED (control EQUIVALENT) |
+| M08 | update also sends `status` | proposals.server.ts | LTD-AC-B.1 / AC-B.2 GUARD | FIRED (control EQUIVALENT) |
+| M09 | AI note printed for every verdict | label-autotask.ts | LTD-AC-B.3 GUARD | FIRED (control EQUIVALENT) |
+| M10 | body text appended to the block | label-autotask.ts | LTD-AC-B.4 GUARD | FIRED (control EQUIVALENT) |
+| M11 | null task id looked up by title | label-autotask.ts | LTD-AC-B.5 / E-22 GUARD | FIRED (control EQUIVALENT) |
+| M12 | details failure un-does the record / spends a create attempt | label-autotask.ts | LTD-AC-B.6 / E-23 GUARD | FIRED (control EQUIVALENT) |
+| M13 | details bound removed (DETAILS_MAX_ATTEMPTS 1000) | label-autotask.ts | LTD-AC-B.7 GUARD | FIRED (control EQUIVALENT) |
+| M14 | write made without its record (save error swallowed) | label-autotask.ts | LTD-AC-B.8 | FIRED (control EQUIVALENT) |
+| M15 | open check skipped | label-autotask.ts | LTD-AC-B.9 / AC-C.4 / E-28 / E-29 GUARD | FIRED (control EQUIVALENT) |
+| M16 | `detailsAttached` dropped from detailsIsTerminal | label-autotask.ts | LTD-AC-B.10 GUARD | **INERT, behaviourally equivalent**: every attached record also carries `details: "attached"`, which is terminal on its own. Not a hole; replaced by M16b |
+| M16b | a successful write is not recorded as attached | label-autotask.ts | LTD-AC-B.10 GUARD | FIRED (control EQUIVALENT) (after the B.10 test was given a mirror-lag board, so the marker check cannot mask it) |
+| M17 | marker check removed | label-autotask.ts | LTD-AC-B.11 | FIRED (control EQUIVALENT) |
+| M18 | retry writes the block alone | label-autotask.ts | LTD-AC-B.12 / E-31 GUARD | FIRED (control EQUIVALENT) |
+| M19 | block not stripped before matchOpenTitle rule 2 | create-task-core.ts | LTD-AC-B.13 GUARD | FIRED (control EQUIVALENT) |
+| M20 | writer added inside approveDepsFor | proposals.server.ts | LTD-AC-B.15 GUARD | FIRED (control EQUIVALENT) |
+| M21 | details writes ignore the deadline | label-autotask.ts | LTD-AC-B.17 past the deadline | FIRED (control EQUIVALENT) |
+| M22 | retries selected by label only | label-autotask.ts | LTD-AC-B.19 / E-24 GUARD | FIRED (control EQUIVALENT) |
+| M23 | unlabelled pre-existing records back-filled | label-autotask.ts | LTD-SCOPE GUARD | FIRED (control EQUIVALENT) |
+| M24 | back-fill step removed | label-autotask.ts | LTD-AC-C.2 GUARD | FIRED (control EQUIVALENT) |
+| M25 | back-fill routed through creation | label-autotask.ts | LTD-AC-C.3 GUARD | FIRED (control EQUIVALENT) |
+| M26 | per-pass details cap 100 | label-autotask.ts | LTD-AC-C.6 / AC-B.17 GUARD | FIRED (control EQUIVALENT) |
+| M27 | block text put in the result kinds | label-autotask.ts | LTD-AC-D.1 / D.2 GUARD | FIRED (control EQUIVALENT) |
+| M28 | second board read for the details | label-autotask.ts | LTD-AC-P.2 GUARD | FIRED (control EQUIVALENT) |
+
+## AC status (observed vs not)
+- Satisfied offline (tests above): A.1, A.2, A.4, A.5, A.6 (existing), A.7 (a)-(f) [(c) "uninvolved-hidden" applies to
+  Teams only; an email row has no such state], A.8, A.10, A.11, A.12, A.13, A.14, A.15; B.1/B.2 (args, offline),
+  B.3-B.17 (B.17's two-instance part rests on the existing withLabelAutoTaskLock + LAT-PG-F3 real-PG test: the
+  details step runs inside that lock), B.19 (for records created by this code), B.20; C.2-C.7; D.1-D.4; P.2, P.3;
+  R.1 (all existing suites green), R.2, R.3 (classify pass untouched; it reuses the same usedToday number).
+- AC-A.3: met in its "no later than pass N+1" form. The pass ORDER was deliberately NOT changed (the label pass still
+  runs before the classify pass), so the heartbeat budget is unchanged. No heartbeat-level fake-clock test: the
+  heartbeat (runActionsClassify) is not offline-testable; LTD-AC-A.2 shows the next label pass creates with P.title.
+- AC-A.9 Playwright (`verify-uat.yml`): NOT RUN -- needs a deploy; out of this brief (no merge / deploy).
+- AC-B.1 / B.2 live check, AC-B.18 reconciliation, AC-C.1 measurement (the count of writes the first pass will make,
+  to be stated to the owner BEFORE deploy): NOT RUN -- live DB / journey reads are outside this brief.
+- AC-B.19 vs the owner scope: a record the details step never ran for (the pre-existing created tasks) is back-filled
+  only while its email still carries a configured label (owner scope update); a record created by this code keeps
+  retrying even if the label is removed. Test LTD-SCOPE + LTD-AC-B.19.
+- AC-P.1 (100-email timed heartbeat): no dedicated test; the shared deadline and both per-pass caps are tested.
+- Section E (categories back-fill): DROPPED by the owner scope; no code.
+- Gap G-2 (journey's own create dedup reading descriptions) was not checked: journey-voice is outside this change.
