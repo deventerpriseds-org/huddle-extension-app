@@ -142,7 +142,8 @@ Mutations:
 Suites: tsc exit 0; actions-view 457/0; actions-view-server 64/0; the nine other suites unchanged, 0 failed; bun test x4
 161/0.
 Observed while running: `F5-S1 GUARD` (actions-view-server, a pre-existing "Dismiss clicked twice at once" concurrency
-test far from this code) failed 1 of 4 runs of that suite (got `false` in its 2nd slot), passed on the other 3. Not
+test far from this code) failed in 1 confirmed run of 5 (got `false` in its 2nd slot; one more run had an
+unidentified 2nd failure while my fixture rows were still leaking into F3H), passed in the last 3. Not
 touched by this change; flagged as a flaky pre-existing test, not investigated.
 Not measured here: which of the live 9 emails / 6 proposals are labelled now, and how many of the 6 tasks are open
 (that is AC-C.1-style live counting, outside this brief). The first deployed pass writes at most one block per task.
