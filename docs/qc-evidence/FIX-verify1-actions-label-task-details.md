@@ -39,3 +39,46 @@ correspondence-ledger-sql 87, meeting-triage-server 7 (all 0 failed); bun test x
 Residual (not changed, pre-existing): the older proposal stays `proposed` in the store; whether Actions lists it next to
 the new subject-titled task is the existing Actions listing rule, not this pass.
 
+## Finding 2 (MEDIUM): Q-2 replace discarded journey's parser text -> Q-2 ALWAYS KEEP (owner decision)
+Observed first (journey-voice checked-out tree, G-1 caveat: may lag origin/main): `quick_create_task` ->
+`parseAndCreateTasks` returns `tasks: [{id, title, priority, category, due_date, start_time, is_scheduled}]`, NO
+description, so the create response cannot supply journey's text. journey's existing `get_tasks` honours `query` (a
+status-agnostic title search, `select('*')`, newest first, limit 50) and returns each row's `description`; Huddle's own
+agent prompt already relies on `get_tasks{query}` (huddle.functions.ts:2809).
+Change:
+- `email-details-block.ts` `detailsDescription(block, existing)`: always `block + "\n\n" + existing` (blank -> block). The
+  `creatingPass` parameter is gone.
+- `proposals.server.ts`: NEW `taskDescriptionReaderFor(caller)` (journey `get_tasks` with args `{query: title}` through
+  `invokeJourneyTool`, read-only, never logs) + pure `taskDescriptionFromGetTasks(output, taskId)` (found -> its text;
+  id absent / bad output -> null = unreadable). Kept OUT of `approveDepsFor` (manual path unchanged).
+- `label-autotask.ts`: new dep `readTaskDescription`; the details step runs only when BOTH reader and writer are wired
+  (`detailsOn`). `writeDetails` persists the attempt (record-then-act), then reads journey's CURRENT text for the created
+  task id, then writes `block + that text`. Read null / throws -> NO write, kind `autotask:details_read_failed`, the
+  attempt counts toward DETAILS_MAX_ATTEMPTS (so an unreadable task is bounded, not retried forever), retried next pass.
+  journey's text already starting with the marker -> recorded attached, no write (AC-B.11 on the canonical text).
+- `actions.server.ts`: binds `readTaskDescription: taskDescriptionReaderFor(...)`; the test seam allows overriding it.
+- AC file: Decisions section records "Q-2 -> always keep, reason VERIFY-1 #2"; Q-2 row marked decided; notes that this
+  supersedes AC-B.12's last sentence and adds one READ-only journey tool to AC-B.16 (the only write stays update_task).
+Tests (scripts/actions-view.test.ts):
+- CHANGED (name says so): `LTD-AC-B.12 detailsDescription (CHANGED by VERIFY-1 #2 ...)`, `LTD-AC-B.1 GUARD (CHANGED by
+  VERIFY-1 #2 ...)` -- expected description is now block + blank line + "parser text".
+- NEW `LTD-V1-2a GUARD` creating pass writes block + journey's parser text (the P5 long-to-do case), read from journey
+  for the created id; `LTD-V1-2a rule 2 ...` the repeat long ask still matches (P5 now returns the open title, not null).
+- NEW `LTD-V1-2b GUARD` read fails on the creating pass -> 0 writes, created/done, details failed 1/5, kind
+  details_read_failed; next pass writes block + parser text. `LTD-V1-2c` throwing read, same. `LTD-V1-2d` no reader -> no
+  details step at all.
+- NEW `LTD-V1-2 reader ...` (source contract: get_tasks, args {query} only, no mirror/SQL/console, not in the manual
+  path) and `LTD-V1-2 taskDescriptionFromGetTasks ...` (7 parse cases).
+- Harness: `dw()` now keeps a separate CANONICAL `journey` map (what the reader returns) next to the MIRROR `board`.
+Mutations:
+| id | defect reinstated | named test | result |
+|---|---|---|---|
+| F2-a | write sends `block` alone (journey text dropped) | LTD-V1-2a GUARD | FIRED (control EQUIVALENT), exit 0 |
+| F2-b | unreadable journey text -> write anyway as if empty | LTD-V1-2b GUARD | FIRED (control EQUIVALENT), exit 0 |
+| F2-c | details step gated on the writer only (no reader) | LTD-V1-2d | FIRED (control EQUIVALENT), exit 0 |
+Suites: tsc exit 0; actions-view 447/0; the ten other suites unchanged counts, 0 failed; bun test x4 161/0.
+Residual: the reader finds the task by a TITLE search (newest 50 matches). A task whose title shares no significant word
+with the searched title, or is older than 50 newer matches, reads as unreadable -> no write, bounded by 5 attempts, then
+`gave_up`. Never a wrong write. journey's `get_tasks` at origin/main was not re-read (G-1: this agent cannot run git in
+another repo); the checked-out tree and Huddle's own agent prompt both show `query`.
+
