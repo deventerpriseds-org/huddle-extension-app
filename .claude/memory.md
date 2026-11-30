@@ -1,6 +1,6 @@
 # Project Memory — huddle-extension-app
 
-## Label auto-task: waits for the AI to-do + email details on the task (2026-11-30, PR #305; NOT owner-confirmed live) -- ACT:actions-label-task-details
+## Label auto-task: waits for the AI to-do + email details on the task (2026-11-30, #305 MERGED 37171c57, deploy 46424397431 SUCCESS, UAT 46424715902 54/54, live: 3/3 open tasks got the block at 13:04; NOT owner-confirmed live) -- ACT:actions-label-task-details
 - Owner: the labelled email's task must carry the AI-pulled to-do AND the email details. Root cause measured: the label pass
   ran BEFORE classify in each heartbeat, so tasks were titled from the subject and journey's parser wrote a generic description.
 - Now: a labelled email waits up to `labelAiWaitMinutes` (default 60, 0 = old) while the classifier will judge it; open

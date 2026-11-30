@@ -5592,7 +5592,8 @@ tagged as action needed category" (old-category recovery dropped).
 - [x] Build + 3 verifier loops on PR #305 (loop 1 FIX: stale to-do title, journey text discarded; loop 2 FIX: hand-approved
       scope addition could write into the owner's own linked task -> WITHDRAWN, block-on-block; loop 3 SHIP). 474/0 + 70/0.
       Q-2 changed to ALWAYS KEEP journey's description (block on top). Pre-deploy: 10 open created tasks get the block.
-- [ ] Merge, deploy, UAT, live check of the details on the board. NOT owner-confirmed.
+- [x] Merged #305 (37171c57), deploy-swa 46424397431 SUCCESS, verify-uat 46424715902 54/54. Live (journey, 13:04 first pass):
+      3/3 still-open created tasks carry the block; 3 the owner closed at 05:25 were skipped; 4 no longer exist. NOT owner-confirmed.
 - [ ] Backlog (LOW, VERIFY-3): lower() is locale-dependent for non-ASCII labels in loadDetailsRows; attached-proposals read
       is unbounded (fails closed); purged-row selection covered by SQL text only.
 - [ ] Owner decision: 2 labelled emails he dismissed earlier -- keep respecting the dismissal, or let the label override.
