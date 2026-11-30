@@ -82,3 +82,22 @@ with the searched title, or is older than 50 newer matches, reads as unreadable 
 `gave_up`. Never a wrong write. journey's `get_tasks` at origin/main was not re-read (G-1: this agent cannot run git in
 another repo); the checked-out tree and Huddle's own agent prompt both show `query`.
 
+## Finding 3 (MEDIUM-LOW): retries / back-fill based the write on the MIRROR description
+Change (label-autotask.ts): `writeDetails` lost its `mirrorText` parameter; EVERY pass (creating, retry, back-fill) now
+reads journey's CURRENT description through `readTaskDescription` (finding 2's reader) and writes `block + that text`.
+The mirror (the pass's one board read) still decides "is the task open" (AC-B.9) and its title is the search key for
+the journey read; the mirror's description is never written back. The cheap mirror marker check (AC-B.11) stays as a
+pre-check (it can only SKIP a write, never cause one); the same marker check now also runs on journey's text.
+journey unreadable this pass -> 0 writes, kind `autotask:details_read_failed`, one details attempt spent (bounded by
+DETAILS_MAX_ATTEMPTS), retried next pass.
+Tests (retryWorld now takes `journeyDesc` / `readFails`; journey defaults to the mirror's text):
+- `LTD-V1-3a GUARD` mirror "call first", journey "call first, then email Pat" -> block + journey's text; read by task id.
+- `LTD-V1-3b GUARD` journey read returns null / throws -> 0 writes, details_read_failed, 1 attempt, not attached.
+- `LTD-V1-3c` journey's text already starts with the block while the mirror lags -> 0 writes, recorded attached.
+Mutations:
+| id | defect reinstated | named test | result |
+|---|---|---|---|
+| F3-a | the "journey read" returns the MIRROR's description | LTD-V1-3a GUARD | FIRED (control EQUIVALENT), exit 0 |
+| F3-b | unreadable journey text -> write anyway as if empty | LTD-V1-3b GUARD | FIRED (control EQUIVALENT), exit 0 (first try NOT-APPLIED: the anchor's indentation changed with this commit; re-anchored from the file) |
+Suites: tsc exit 0; actions-view 450/0; the ten other suites unchanged, 0 failed; bun test x4 161/0.
+
