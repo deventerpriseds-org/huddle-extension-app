@@ -436,7 +436,7 @@ export async function withLabelAutoTaskLock<T>(fn: () => Promise<T>, pool: Label
 
 /** Test seam only: replaces the journey-facing parts of the pass's deps (the real store / SQL / lock stay). */
 export interface LabelAutoTaskPassOverrides {
-  deps?: Partial<Pick<LabelAutoTaskDeps, "openTasks" | "createTask" | "metaGuard" | "updateTaskDescription">>;
+  deps?: Partial<Pick<LabelAutoTaskDeps, "openTasks" | "createTask" | "metaGuard" | "updateTaskDescription" | "readTaskDescription">>;
   lockPool?: LabelLockPool;
 }
 
@@ -467,11 +467,12 @@ export async function runLabelAutoTaskPass(cfg: OneDriveFeedsConfig & { owner: s
     // V-2: an unreadable conversation map throws here, so the pass creates nothing (fail closed, like the board read).
     const priorConversations = await loadAutoTaskConversations(owners);
     const { pgProposalStore } = await import("../proposals/proposals-store.server");
-    const { approveDepsFor, taskDescriptionWriterFor } = await import("../proposals/proposals.server");
+    const { approveDepsFor, taskDescriptionWriterFor, taskDescriptionReaderFor } = await import("../proposals/proposals.server");
     return runLabelAutoTask(cfg.owner, owners, rows, s.autoTaskLabels, {
       store: pgProposalStore,
       ...approveDepsFor({ entra_email: cfg.owner }),
       updateTaskDescription: taskDescriptionWriterFor({ entra_email: cfg.owner }),
+      readTaskDescription: taskDescriptionReaderFor({ entra_email: cfg.owner }),
       ...overrides.deps,
       saveRecord: (id, rec) => saveAutoTaskRecord(owners, id, rec),
       priorConversations,

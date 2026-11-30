@@ -346,7 +346,7 @@ Every question has a reversible safe default written into the ACs above, so none
 | # | Question | Safe default used above | Alternative |
 |---|---|---|---|
 | Q-1 | When does the wait start? The brief says "since item arrival". For a label added to an OLD email, the wait is already over, so it creates at once with the subject title even if the AI could judge it in 10 minutes. | From `item_at` (the brief's wording). In practice an old email in the plan almost always has a verdict already, so the case is rare. | Start the wait when the label pass first sees the label (needs a small "waiting since" record, which the brief said not to write). |
-| Q-2 | On the pass that creates the task, journey's parser has just written its own AI description. Replace it with the details block, or keep it below? | Replace on the creating pass (unseen, seconds old). On any LATER pass (retries, the 13), prepend the block and keep what is there byte-for-byte. | Always prepend (keeps journey's parser text on new tasks too; costs one extra read of the new task). |
+| Q-2 | (DECIDED 2026-11-30: ALWAYS KEEP, see Decisions; the default below is superseded) On the pass that creates the task, journey's parser has just written its own AI description. Replace it with the details block, or keep it below? | Replace on the creating pass (unseen, seconds old). On any LATER pass (retries, the 13), prepend the block and keep what is there byte-for-byte. | Always prepend (keeps journey's parser text on new tasks too; costs one extra read of the new task). |
 | Q-3 | "The AI's one-line reason when the verdict has one": a `none` verdict's reason argues AGAINST the task he labelled. | Show the `AI note:` line only for `open` verdicts. | Show it for every verdict, prefixed with what the AI decided. |
 | Q-4 | Manual "Add as task" in Actions gets no details today. Add them there too? | No (not asked; changing the manual path needs his thumbs-up). | Same block on manual approves of email proposals. |
 | Q-5 | When the label finds the same task already on the board (dedup link, O-2), write the block into that existing task? | No (the email did not create it; it may be a task he wrote himself). | Write the block there too. |
@@ -367,3 +367,13 @@ Owner asked for this change directly ("the task ai pulled from the email automat
 email details attached"), so the AC-3.19 / O-1 / O-13 / AC-3.8 / AC-3.10 amendments are the requested behaviour.
 Q-1..Q-6 take their written defaults (all reversible): Q-1 received time, Q-2 replace on the creating pass only,
 Q-3 AI note for open verdicts only, Q-4 manual Add-as-task unchanged, Q-5 no write into a pre-existing task, Q-6 60 min.
+
+**Q-2 CHANGED to ALWAYS KEEP (owner decision 2026-11-30, reason: VERIFY-1 #2,
+docs/qc-evidence/VERIFY-actions-label-task-details-1.md section 5).** journey's own description is NEVER discarded. On
+the creating pass the block goes on top and journey's parser text stays underneath (that text holds the part of a long
+to-do journey moved out of the title, create-task-core.ts:82-88, and rule 2 of the duplicate screen reads it). The
+text is read from JOURNEY (canonical, a read-only `get_tasks` title search through `invokeJourneyTool`), never the
+mirror, on every pass (VERIFY-1 #3); when it cannot be read that pass, nothing is written (kind
+`autotask:details_read_failed`, one details attempt spent, retried next pass, bounded by DETAILS_MAX_ATTEMPTS).
+This supersedes the last sentence of AC-B.12 ("`<block>` alone") and adds one READ-ONLY journey tool (`get_tasks`)
+to AC-B.16's "`update_task` only" (the only WRITE is still `update_task` with `{task_id, description}`).

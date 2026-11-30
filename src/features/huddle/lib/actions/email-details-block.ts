@@ -105,9 +105,11 @@ export function stripEmailDetailsBlock(desc: string): string {
   return m ? desc.slice(m.index + m[0].length) : "";
 }
 
-/** Pure (AC-B.12, Q-2): the description a details write sends. On the pass that CREATED the task: the block alone.
- *  On any later pass: the block, one blank line, then the existing description byte-for-byte (blank -> block alone). */
-export function detailsDescription(block: string, existing: string | null | undefined, creatingPass: boolean): string {
-  if (creatingPass || typeof existing !== "string" || !existing.trim()) return block;
+/** Pure (AC-B.12, Q-2 = ALWAYS KEEP, owner decision after VERIFY-1 #2): the description a details write sends -- the
+ *  block, one blank line, then journey's CURRENT description byte-for-byte (blank -> the block alone). journey's own
+ *  text (its parser's, on the creating pass; the owner's, later) is never discarded. `existing` must be read from
+ *  journey (canonical), never from the mirror (VERIFY-1 #3). */
+export function detailsDescription(block: string, existing: string | null | undefined): string {
+  if (typeof existing !== "string" || !existing.trim()) return block;
   return `${block}\n\n${existing}`;
 }

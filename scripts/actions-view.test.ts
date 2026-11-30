@@ -1976,10 +1976,16 @@ console.log("LAT. OUTLOOK LABEL AUTO-TASK: create once, decided, retry cap, fail
     const line = (b: string, head: string) => b.split("\n").find((l) => l.startsWith(head)) ?? null;
 
     // A world with the details writer: a call log, an update that can fail / throw, a board that can carry descriptions.
-    const dw = (o: { board?: { id: string; title: string; description?: string | null }[]; boardFails?: boolean; updFails?: boolean | "throw"; recs?: Map<string, Rec>; store?: ReturnType<typeof memStore>; createTaskId?: string | null | "default"; saveThrowsOn?: (r: Rec) => boolean; aiWait?: typeof WAIT | null; mirrorLag?: boolean } = {}) => {
+    // VERIFY-1 #2 / #3: `journey` is the CANONICAL description per task id (what readTaskDescription returns); `board` is
+    // the MIRROR read. They start equal (seeded from the board) unless `journey` is given; `readFails` makes the read
+    // return null (or throw); `noReader` drops the reader dep.
+    const dw = (o: { board?: { id: string; title: string; description?: string | null }[]; boardFails?: boolean; updFails?: boolean | "throw"; recs?: Map<string, Rec>; store?: ReturnType<typeof memStore>; createTaskId?: string | null | "default"; saveThrowsOn?: (r: Rec) => boolean; aiWait?: typeof WAIT | null; mirrorLag?: boolean; journey?: Map<string, string | null>; readFails?: boolean | "throw"; noReader?: boolean; parserText?: string | null } = {}) => {
       const store = o.store ?? memStore();
       const recs = o.recs ?? records();
       const board = o.board ?? [];
+      const journey = o.journey ?? new Map(board.map((x) => [x.id, x.description ?? null] as [string, string | null]));
+      const parserText = o.parserText === undefined ? "parser text" : o.parserText;
+      const reads: { taskId: string; title: string }[] = [];
       const calls = { create: 0, board: 0, save: 0 };
       const upd: { taskId: string; description: string }[] = [];
       const deps: import("../src/features/huddle/lib/actions/label-autotask").LabelAutoTaskDeps = {
@@ -1992,7 +1998,8 @@ console.log("LAT. OUTLOOK LABEL AUTO-TASK: create once, decided, retry cap, fail
         createTask: async (title: string) => {
           calls.create++;
           const id = o.createTaskId === undefined || o.createTaskId === "default" ? `task-${calls.create}` : o.createTaskId;
-          board.push({ id: id ?? `x-${calls.create}`, title, description: "parser text" });
+          board.push({ id: id ?? `x-${calls.create}`, title, description: parserText });
+          if (id) journey.set(id, parserText);
           return { ok: true as const, taskId: id };
         },
         saveRecord: async (id: string, r: Rec) => {
@@ -2006,15 +2013,26 @@ console.log("LAT. OUTLOOK LABEL AUTO-TASK: create once, decided, retry cap, fail
           if (o.updFails) return false;
           const t0 = board.find((x) => x.id === taskId);
           if (t0 && !o.mirrorLag) t0.description = description;
+          journey.set(taskId, description);
           return true;
         },
+        ...(o.noReader
+          ? {}
+          : {
+              readTaskDescription: async (taskId: string, title: string) => {
+                reads.push({ taskId, title });
+                if (o.readFails === "throw") throw new Error("journey read");
+                if (o.readFails) return null;
+                return journey.has(taskId) ? { description: journey.get(taskId) ?? null } : null;
+              },
+            }),
         timeZone: TZ,
         ...(o.aiWait === null ? {} : { aiWait: o.aiWait ?? WAIT }),
       };
       const withRec = (x: LRow) => ({ ...x, record: recs.get(x.sourceItemId) ?? x.record });
       const pass = (rs: readonly LRow[], extra: Partial<typeof deps> & { labels?: readonly string[] } = {}) =>
         LT.runLabelAutoTask(OWN, OWNS, rs.map(withRec), extra.labels ?? SEED, { ...deps, ...extra, detailsRows: (extra.detailsRows ?? []).map(withRec) });
-      return { store, recs, board, calls, upd, deps, pass, withRec };
+      return { store, recs, board, calls, upd, deps, pass, withRec, journey, reads };
     };
     // A created record from BEFORE the details step existed (the pre-existing tasks, section 5).
     const oldRec = (pid: string): Rec => ({ proposalId: pid, attempts: 0, done: true, outcome: "created" });
@@ -2053,7 +2071,7 @@ console.log("LAT. OUTLOOK LABEL AUTO-TASK: create once, decided, retry cap, fail
     t("LTD-R-18 the label is the EMAIL's spelling (as matchedAutoTaskLabel returns it)", blk({ label: (await import("../src/features/huddle/lib/correspondence/email-labels")).matchedAutoTaskLabel([" action needed "], ["Action Needed"])! }).split("\n")[0], "From email (Outlook label: action needed)");
     t("LTD-R-19 (documented limit) a reason that copies quote text is kept, capped", line(blk({ aiNote: "Quote says ZZQUOTESENTINEL" }), "AI note: "), "AI note: Quote says ZZQUOTESENTINEL");
     t("LTD strip: block alone -> ''; block + blank line + text -> the text; no marker -> unchanged; CRLF blank line too", [DB.stripEmailDetailsBlock(EXAMPLE), DB.stripEmailDetailsBlock(`${EXAMPLE}\n\ncall first`), DB.stripEmailDetailsBlock("call first"), DB.stripEmailDetailsBlock(`${EXAMPLE}\r\n\r\nkeep me`)], ["", "call first", "call first", "keep me"]);
-    t("LTD-AC-B.12 detailsDescription: creating pass -> block alone; later pass -> block + blank line + existing byte-for-byte; blank existing -> block", [DB.detailsDescription("B", "parser text", true), DB.detailsDescription("B", "  call first\t", false), DB.detailsDescription("B", "   ", false), DB.detailsDescription("B", null, false)], ["B", "B\n\n  call first\t", "B", "B"]);
+    t("LTD-AC-B.12 detailsDescription (CHANGED by VERIFY-1 #2, Q-2 always keep): ANY pass -> block + blank line + journey's text byte-for-byte; blank / none -> block", [DB.detailsDescription("B", "parser text"), DB.detailsDescription("B", "  call first\t"), DB.detailsDescription("B", "   "), DB.detailsDescription("B", null)], ["B\n\nparser text", "B\n\n  call first\t", "B", "B"]);
 
     // ── 3a. The wait predicate, decision table E-1..E-11 (unit) ──
     const W = (r: Partial<LRow>, w: Partial<typeof WAIT> = {}) => LT.labelWaitsForAi(lr("w", r), { ...WAIT, ...w });
@@ -2199,7 +2217,38 @@ console.log("LAT. OUTLOOK LABEL AUTO-TASK: create once, decided, retry cap, fail
       const r = await w.pass([lr("b1", { thread: thr(open({ proposalId: "pb1" })) })].map((x) => x), {});
       // (no P in the store -> label proposal with the to-do title, still one create)
       const rec = w.recs.get("mb:b1");
-      t("LTD-AC-B.1 GUARD: one update_task, block byte-for-byte, record created + detailsAttached", [w.calls.create, w.upd.length, w.upd[0]?.taskId, w.upd[0]?.description, rec?.outcome, rec?.done, rec?.detailsAttached, rec?.details, rec?.detailsAttempts, r.detailsAttached], [1, 1, "task-1", EXAMPLE, "created", true, true, "attached", 1, 1]);
+      t("LTD-AC-B.1 GUARD (CHANGED by VERIFY-1 #2, Q-2 always keep): one update_task, block byte-for-byte + blank line + journey's parser text, record created + detailsAttached", [w.calls.create, w.upd.length, w.upd[0]?.taskId, w.upd[0]?.description, rec?.outcome, rec?.done, rec?.detailsAttached, rec?.details, rec?.detailsAttempts, r.detailsAttached], [1, 1, "task-1", `${EXAMPLE}\n\nparser text`, "created", true, true, "attached", 1, 1]);
+    }
+    {
+      // VERIFY-1 #2 (Q-2 always keep): journey's parser text holds the part of a long to-do journey moved OUT of the
+      // title (create-task-core.ts:82-88). The creating pass reads it from JOURNEY and keeps it under the block.
+      const PARSER = "Send Q4 widget order to the vendor by Friday.";
+      const w = dw({ parserText: PARSER });
+      await w.pass([lr("v2a", { thread: thr(open({ todo: "Send Q4 widget order" })) })]);
+      const desc = w.upd[0]?.description ?? "";
+      const k = CT.normalizeTaskTitle;
+      t("LTD-V1-2a GUARD: creating pass writes block + blank line + journey's parser text, read from journey for the created id", [w.upd.length, desc, w.reads.length, w.reads[0]?.taskId], [1, `${blk({ aiNote: open().reason })}\n\n${PARSER}`, 1, "task-1"]);
+      t("LTD-V1-2a rule 2 still matches a repeat long ask against the written description (P5)", CT.matchOpenTitle(k("Send Q4 widget order to the vendor by Friday"), new Set([k("Send Q4 widget order")]), new Map([[k("Send Q4 widget order"), desc]])), k("Send Q4 widget order"));
+    }
+    {
+      // VERIFY-1 #2: journey's text cannot be read on the creating pass -> NOTHING written (never a block that drops
+      // it); the task stays created, one details attempt is spent, and a later pass writes block + parser text.
+      const recs = records();
+      const store = memStore();
+      const board: { id: string; title: string; description?: string | null }[] = [];
+      const journey = new Map<string, string | null>();
+      const w1 = dw({ recs, store, board, journey, readFails: true });
+      const r1 = await w1.pass([lr("v2b", { thread: thr(open()) })]);
+      const rec1 = structuredClone(w1.recs.get("mb:v2b"));
+      const w2 = dw({ recs, store, board, journey });
+      await w2.pass([lr("v2b", { thread: thr(open()) })], { detailsRows: [lr("v2b", { thread: thr(open()) })] });
+      t("LTD-V1-2b GUARD: read fails on the creating pass -> 0 update calls, created/done, details failed 1/5, kind details_read_failed; next pass writes block + parser text", [w1.calls.create, w1.upd.length, rec1?.outcome, rec1?.done, rec1?.details, rec1?.detailsAttempts, r1.kinds["autotask:details_read_failed"], w2.calls.create, w2.upd.length, w2.upd[0]?.description.endsWith("\n\nparser text"), w2.recs.get("mb:v2b")?.detailsAttached], [1, 0, "created", true, "failed", 1, 1, 0, 1, true, true]);
+      const w3 = dw({ readFails: "throw" });
+      await w3.pass([lr("v2c", { thread: thr(open()) })]);
+      t("LTD-V1-2c a THROWING read is the same: 0 update calls, details failed, creation kept", [w3.calls.create, w3.upd.length, w3.recs.get("mb:v2c")?.details, w3.recs.get("mb:v2c")?.outcome], [1, 0, "failed", "created"]);
+      const w4 = dw({ noReader: true });
+      await w4.pass([lr("v2d", { thread: thr(open()) })], { detailsRows: [] });
+      t("LTD-V1-2d no journey reader wired -> the details step does not run (0 update calls), creation unchanged", [w4.calls.create, w4.upd.length, w4.recs.get("mb:v2d")?.outcome, w4.recs.get("mb:v2d")?.details ?? null], [1, 0, "created", null]);
     }
     {
       const w = dw();
@@ -2381,6 +2430,13 @@ console.log("LAT. OUTLOOK LABEL AUTO-TASK: create once, decided, retry cap, fail
       t("LTD-AC-B.15 GUARD: manual approve unchanged -- approveDepsFor / actOnProposal / approveProposal make no update_task call", [/update_task|taskDescriptionWriterFor|updateTaskDescription/.test(approveDeps), /taskDescriptionWriterFor|updateTaskDescription/.test(act), /update_task|updateTaskDescription/.test(eng)], [false, false, false]);
       t("LTD-AC-B.16 the pure pass reaches journey only through the injected writer (no invokeJourneyTool, no SQL, no other tool)", [/invokeJourneyTool|quick_create_task|update_task|getSharedPool|INSERT|UPDATE /.test(lt), /import /.test(db)], [false, false]);
       t("LTD-AC-D.3 the writer never returns or logs journey's error / output", [/r\.error|r\.output|console\./.test(writer.slice(0, writer.indexOf("\n}\n")))], [false]);
+      // VERIFY-1 #2 / #3: the journey reader (read-only get_tasks title search, never the mirror), kept out of the manual path.
+      const reader = ps.slice(ps.indexOf("export function taskDescriptionReaderFor("));
+      const readerBody = reader.slice(0, reader.indexOf("\n}\n"));
+      t("LTD-V1-2 reader: journey get_tasks with args {query} only, no mirror / SQL read, never logs, not in approveDepsFor / actOnProposal", [readerBody.includes('toolName: "get_tasks"'), readerBody.includes("args: { query: query.slice(0, 160) },"), /getTasksForUser|getSharedPool|journey_tasks|console\./.test(readerBody), /taskDescriptionReaderFor|get_tasks/.test(approveDeps), /taskDescriptionReaderFor|readTaskDescription/.test(act)], [true, true, false, false, false]);
+      const PS = await import("../src/features/huddle/lib/proposals/proposals.server");
+      const out = JSON.stringify({ tasks: [{ id: "T1", description: "journey text" }, { id: "T2", description: null }, { id: "T3" }], count: 3 });
+      t("LTD-V1-2 taskDescriptionFromGetTasks: found -> its text; found with none -> null description; absent id / bad JSON / no tasks -> null (unreadable)", [PS.taskDescriptionFromGetTasks(out, "T1"), PS.taskDescriptionFromGetTasks(out, "T2"), PS.taskDescriptionFromGetTasks(out, "T3"), PS.taskDescriptionFromGetTasks(out, "T9"), PS.taskDescriptionFromGetTasks("not json", "T1"), PS.taskDescriptionFromGetTasks("null", "T1"), PS.taskDescriptionFromGetTasks("{}", "T1")], [{ description: "journey text" }, { description: null }, { description: null }, null, null, null, null]);
       t("LTD-AC-D.4 no console line in the label modules", [/console\./.test(lt), /console\./.test(db)], [false, false]);
       const srv = readFileSync("src/features/huddle/lib/actions/actions.server.ts", "utf8");
       const hb = srv.slice(srv.indexOf("export function runActionsClassify("), srv.indexOf("export async function classifyDepsFor("));

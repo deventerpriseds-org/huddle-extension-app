@@ -377,3 +377,37 @@ export function taskDescriptionWriterFor(caller: { entra_object_id?: string; ent
     return r.ok === true;
   };
 }
+
+/** Pure (VERIFY-1 #2 / #3): journey get_tasks output -> the description of task `taskId`, or null when that task is not
+ *  in the output or the output does not parse. `{description: null}` = the task was found and has no description. */
+export function taskDescriptionFromGetTasks(output: string, taskId: string): { description: string | null } | null {
+  try {
+    const parsed = JSON.parse(output) as { tasks?: Array<{ id?: unknown; description?: unknown }> } | null;
+    const tasks = Array.isArray(parsed?.tasks) ? parsed!.tasks : [];
+    const t = tasks.find((x) => x && x.id === taskId);
+    if (!t) return null;
+    return { description: typeof t.description === "string" ? t.description : null };
+  } catch {
+    return null;
+  }
+}
+
+/** VERIFY-1 #2 / #3 (Q-2 always keep): the label auto-task's read of journey's CURRENT (canonical) description of ONE
+ *  task, through journey's EXISTING get_tasks title search (status-agnostic, newest first, 50 rows) and the ONE journey
+ *  chokepoint -- never the mirror. null = not readable this pass (call failed, or the id is not in the search result);
+ *  the caller then writes nothing. Read-only: no journey state changes. journey's text is never logged. */
+export function taskDescriptionReaderFor(caller: { entra_object_id?: string; entra_email?: string } | undefined): (taskId: string, title: string) => Promise<{ description: string | null } | null> {
+  return async (taskId, title) => {
+    const query = String(title ?? "").trim();
+    if (!taskId || !query) return null;
+    const { invokeJourneyTool } = await import("../journey/proxy.functions");
+    const r = await invokeJourneyTool({
+      toolName: "get_tasks",
+      args: { query: query.slice(0, 160) },
+      caller: caller ?? {},
+      context: { source: "huddle", huddleId: PROPOSALS_HUDDLE, agentId: PROPOSALS_AGENT },
+    });
+    if (r.ok !== true || typeof r.output !== "string") return null;
+    return taskDescriptionFromGetTasks(r.output, taskId);
+  };
+}

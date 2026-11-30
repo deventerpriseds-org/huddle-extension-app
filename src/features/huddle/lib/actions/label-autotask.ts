@@ -181,6 +181,11 @@ export interface LabelAutoTaskDeps {
   /** AC section 4: write ONLY the description of journey task `taskId` (journey update_task with {task_id,
    *  description}). Resolves true on success, false on a refusal; may throw. Absent = no details step at all. */
   updateTaskDescription?(taskId: string, description: string): Promise<boolean>;
+  /** VERIFY-1 #2 / #3: journey's CURRENT (canonical) description of task `taskId`, read from journey (never the mirror)
+   *  by a journey title search for `title`. Resolves `{description}` (null = the task has none) when the task was read,
+   *  null when it could not be read; may throw. A write is always `block + journey's text`, so without this reader the
+   *  details step does not run at all (it may neither drop journey's text nor base a write on the mirror). */
+  readTaskDescription?(taskId: string, title: string): Promise<{ description: string | null } | null>;
   /** AC 4a: the owner's resolved zone for the Received line. */
   timeZone?: string;
   /** Sections 4 (retries) + 5 (back-fill): the email rows whose RECORD says created and whose details are not yet
@@ -258,7 +263,9 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
   }
   // Sections 4 / 5: the details step's own selection (retries and the back-fill), by RECORD. Never a row this pass
   // just acted on (its record was written above, and the creating pass already did its write).
-  const detailsTodo = deps.updateTaskDescription ? (deps.detailsRows ?? []).filter((r) => detailsCandidate(r, labels)) : [];
+  // VERIFY-1 #2: the details step runs only with BOTH the writer and the journey reader (a write is block + journey's text).
+  const detailsOn = !!(deps.updateTaskDescription && deps.readTaskDescription);
+  const detailsTodo = detailsOn ? (deps.detailsRows ?? []).filter((r) => detailsCandidate(r, labels)) : [];
   if (!todo.length && !detailsTodo.length) return res;
 
   // RTL-6 (owner default 2026-11-28, AC-3.21 note): ONCE PER CONVERSATION. Every proposal a sibling email of the same
@@ -339,9 +346,12 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
     kind(`details_${state}`);
     await save(row, { ...base, details: state });
   };
-  /** Record-then-act (AC-B.8): the attempt is persisted BEFORE the write; no record -> no write. A failure never
-   *  touches the task, the proposal or `done` (AC-B.6); it only spends one of DETAILS_MAX_ATTEMPTS (AC-B.7). */
-  const writeDetails = async (row: LabelEmailRow, base: AutoTaskRecord, taskId: string, description: string): Promise<void> => {
+  /** Record-then-act (AC-B.8): the attempt is persisted BEFORE the journey read and the write; no record -> neither. A
+   *  failure never touches the task, the proposal or `done` (AC-B.6); it only spends one of DETAILS_MAX_ATTEMPTS
+   *  (AC-B.7). VERIFY-1 #2 (Q-2 always keep): the written description is `block + journey's CURRENT text`; when that
+   *  text cannot be read this attempt, NOTHING is written (kind details_read_failed) and a later pass retries.
+   *  `mirrorText` (retry / back-fill only): the mirror's description, used instead of the journey read. */
+  const writeDetails = async (row: LabelEmailRow, base: AutoTaskRecord, taskId: string, title: string, block: string, mirrorText?: string | null): Promise<void> => {
     const n = (base.detailsAttempts ?? 0) + 1;
     const attempting: AutoTaskRecord = { ...base, details: "attempting", detailsAttempts: n };
     try {
@@ -354,9 +364,40 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
       return;
     }
     detailsWrites++;
+    const failed = async (k: "details_failed" | "details_read_failed") => {
+      // AC-D.3: only the kind code; journey's error / output is never read or logged here.
+      res.detailsFailed++;
+      kind(k);
+      const gave = n >= DETAILS_MAX_ATTEMPTS;
+      if (gave) kind("details_gave_up");
+      await save(row, { ...attempting, details: gave ? "gave_up" : "failed", ...(gave ? { detailsGaveUp: true } : {}) });
+    };
+    let existing: string | null;
+    if (mirrorText !== undefined) {
+      existing = mirrorText;
+    } else {
+      let cur: { description: string | null } | null = null;
+      try {
+        cur = await deps.readTaskDescription!(taskId, title);
+      } catch {
+        cur = null;
+      }
+      if (!cur) {
+        await failed("details_read_failed");
+        return;
+      }
+      existing = typeof cur.description === "string" ? cur.description : null;
+    }
+    // AC-B.11 on journey's own text: the block is already there (a crash after a successful write) -> record, no write.
+    if (startsWithEmailDetails(existing)) {
+      res.detailsAttached++;
+      kind("details_already_attached");
+      await save(row, { ...attempting, details: "attached", detailsAttached: true });
+      return;
+    }
     let ok = false;
     try {
-      ok = (await deps.updateTaskDescription!(taskId, description)) === true;
+      ok = (await deps.updateTaskDescription!(taskId, detailsDescription(block, existing))) === true;
     } catch {
       ok = false;
     }
@@ -365,12 +406,7 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
       await save(row, { ...attempting, details: "attached", detailsAttached: true });
       return;
     }
-    // AC-D.3: only the kind code; journey's error / output is never read or logged here.
-    res.detailsFailed++;
-    kind("details_failed");
-    const gave = n >= DETAILS_MAX_ATTEMPTS;
-    if (gave) kind("details_gave_up");
-    await save(row, { ...attempting, details: gave ? "gave_up" : "failed", ...(gave ? { detailsGaveUp: true } : {}) });
+    await failed("details_failed");
   };
 
   let approvals = 0;
@@ -492,7 +528,7 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
           // AC-6.3: a second labelled email in the same pass sees the task just created.
           board.push({ id: r.row.taskId ?? `new:${pid}`, title: r.row.title });
           touched.add(row.sourceItemId);
-          if (!deps.updateTaskDescription) {
+          if (!detailsOn) {
             await finish(row, "created", pid);
             continue;
           }
@@ -511,8 +547,9 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
             continue;
           }
           closeConv(row, "created", pid);
-          // Q-2: on the creating pass the block REPLACES journey's seconds-old parser text (AC-B.12).
-          await writeDetails(row, base, taskId, detailsDescription(blockFor(row, label), null, true));
+          // Q-2 ALWAYS KEEP (VERIFY-1 #2): journey's parser text is read from journey and kept under the block; it holds
+          // the part of a long to-do journey moved out of the title. Unreadable now -> nothing written, retried later.
+          await writeDetails(row, base, taskId, r.row.title, blockFor(row, label));
         }
         continue;
       }
@@ -537,7 +574,7 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
   // board read (AC-P.2). A task is written only while its id is in that read (open = not DONE / completed; BLOCKED
   // counts as open): journey would write a DONE task's description, so the gate is Huddle's (M-6, AC-B.9).
   const retries = detailsTodo.filter((r) => !touched.has(r.sourceItemId));
-  if (retries.length && deps.updateTaskDescription) {
+  if (retries.length && detailsOn) {
     if (!board) {
       // AC-B.9: board read failed -> 0 details writes, nothing charged.
       res.kinds["autotask:details_board_read_failed"] = retries.length;
@@ -589,7 +626,7 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
           continue;
         }
         // AC-B.12: not the creating pass -> the owner's (or journey's) existing text is kept below the block.
-        await writeDetails(row, { ...rec, label }, taskId, detailsDescription(blockFor(row, label), task.description ?? null, false));
+        await writeDetails(row, { ...rec, label }, taskId, task.title, blockFor(row, label), task.description ?? null);
       } catch {
         res.detailsFailed++;
         kind("details_failed");
