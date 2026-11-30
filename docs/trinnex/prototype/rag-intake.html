@@ -207,6 +207,7 @@ details.rules summary::-webkit-details-marker { display: none; }
         <button class="tab" role="tab" id="tab-auto" aria-selected="false" data-b="auto">Auto-added <span class="n" data-count="auto"></span></button>
         <button class="tab" role="tab" id="tab-skip" aria-selected="false" data-b="skip">Auto-skipped <span class="n" data-count="skip"></span></button>
         <button class="tab" role="tab" id="tab-done" aria-selected="false" data-b="done">In memory <span class="n" data-count="done"></span></button>
+        <button class="tab" role="tab" id="tab-voices" aria-selected="false" data-b="voices">Name voices <span class="n" data-count="voices"></span></button>
       </div>
       <p class="bucket-help" id="bucketHelp"></p>
       <div id="bulk"></div>
@@ -259,12 +260,14 @@ details.rules summary::-webkit-details-marker { display: none; }
 // Sample candidates. INVENTED titles, people and text (public repo).
 const ITEMS = [
   { id: "m1", src: "Meeting", sw: "meeting", title: "Pump Station 4 design review", date: "Nov 24", score: 0.93, bucket: "auto",
-    why: ["+Named transcript file and the Design Review series", "+42 min, 4 speakers", "+3 action items already pulled out"] },
+    why: ["+Named transcript file and the Design Review series", "+42 min, 4 voices", "+3 action items go to the owners queue separately"],
+    speakers: [
+      { label: "Speaker 1", clue: "Called on by name just before: \u201cSam, can you walk the hydraulics?\u201d", guess: "Sam Ortega" },
+      { label: "Speaker 2", clue: "Talks most and opens the meeting", guess: "Me" } ] },
   { id: "m2", src: "Meeting", sw: "meeting", title: "Engineering Leaders weekly", date: "Nov 21", score: 0.91, bucket: "auto",
     why: ["+Recurring series you joined 6 times", "+55 min, 7 speakers"] },
-  { id: "m3", src: "Meeting", sw: "meeting", title: "Nov 18, 2:04 PM", date: "Nov 18", score: 0.62, bucket: "needs",
-    why: ["+31 min, 3 speakers", "-No named file and no series, so the topic is unclear"],
-    question: "Who is talking? Naming the speakers makes Iris's answers say who said what.",
+  { id: "m3", src: "Meeting", sw: "meeting", title: "Nov 18, 2:04 PM \u2013 permit schedule", date: "Nov 18", score: 0.86, bucket: "auto",
+    why: ["+31 min, 3 voices, work topics (permit set, phase two budget)", "+Loads now as Speaker 1\u20133. Naming them later updates the quotes without reloading"],
     speakers: [
       { label: "Speaker 1", clue: "“Thanks for making time, I'll share the schedule.”", guess: "Me" },
       { label: "Speaker 2", clue: "“Jordan here, I own the permit set.”", guess: "Jordan Pike" },
@@ -296,6 +299,7 @@ const HELP = {
   auto: "Clear work items. They are added on the next pass unless you remove them. You can undo for 14 days.",
   skip: "Noise Huddle left out. Glance once; tap Add if one slipped through.",
   done: "What Iris and Eli can search now, each passage linked to its source.",
+  voices: "Optional, any time later. Meetings are already in memory with voices as Speaker 1, 2, 3. Naming a voice relabels its passages in place, and nothing reloads. On your 45 meetings, only 5 of 203 voices introduce themselves, so Huddle shows its best guess and why.",
 };
 const STRICT = {
   strict: "Strict: only items scoring 0.90 or higher load on their own. More reach your queue.",
@@ -319,10 +323,11 @@ function resort() {
   }
 }
 function conf(s) { return s >= 0.8 ? ["high", "Clear"] : s >= 0.15 ? ["mid", "Unclear"] : ["low", "Noise"]; }
-function count(b) { return ITEMS.filter((i) => i.bucket === b).length; }
+const unnamed = (i) => i.speakers && !i.named && i.bucket !== "skip";
+function count(b) { return b === "voices" ? ITEMS.filter(unnamed).length : ITEMS.filter((i) => i.bucket === b).length; }
 
 function render() {
-  for (const b of ["needs", "auto", "skip", "done"]) document.querySelector(`[data-count="${b}"]`).textContent = count(b);
+  for (const b of ["needs", "auto", "skip", "done", "voices"]) document.querySelector(`[data-count="${b}"]`).textContent = count(b);
   document.querySelectorAll(".tab").forEach((t) => t.setAttribute("aria-selected", String(t.dataset.b === tab)));
   $("#bucketHelp").textContent = HELP[tab];
   $("#memCount").textContent = inMemory;
@@ -342,7 +347,7 @@ function render() {
     bulk.innerHTML = `<div class="bulk"><span class="small muted">In your account: about ${TOTALS.needs} items, shown newest first</span></div>`;
   } else bulk.innerHTML = "";
 
-  const rows = ITEMS.filter((i) => i.bucket === tab);
+  const rows = tab === "voices" ? ITEMS.filter(unnamed) : ITEMS.filter((i) => i.bucket === tab);
   $("#list").innerHTML = rows.length ? rows.map(card).join("") : `<div class="empty card">${tab === "needs" ? "Nothing needs you. New items sort themselves as they arrive." : "Nothing here."}</div>`;
 }
 
@@ -351,13 +356,16 @@ function card(it) {
   const why = it.why.map((w) => `<li><span class="${w[0] === "+" ? "plus" : "minus"}">${w[0] === "+" ? "✓" : "?"}</span><span>${esc(w.slice(1))}</span></li>`).join("");
   let body = `<ul class="why">${why}</ul>`;
   if (it.bucket === "needs" && it.question) body += `<div class="question">${esc(it.question)}</div>`;
-  if (it.speakers && openSpeakers.has(it.id)) {
+  if (it.speakers && (openSpeakers.has(it.id) || tab === "voices")) {
     body += `<div class="speakers">${it.speakers.map((s, i) => `<label class="spk"><span>${s.label}</span>
       <select id="spk-${it.id}-${i}">${PEOPLE.map((p) => `<option${p === s.guess ? " selected" : ""}>${p}</option>`).join("")}${s.guess ? "" : '<option selected>Not sure</option>'}</select></label>
       <div class="spk"><span></span><span class="clue">${esc(s.clue)}</span></div>`).join("")}</div>`;
   }
   let acts = "";
-  if (it.bucket === "needs") {
+  if (tab === "voices") {
+    acts = `<button class="btn primary" data-act="name" data-id="${it.id}">Save names</button><button class="btn ghost" data-act="later" data-id="${it.id}">Later</button>`;
+    if (it.src === "Meeting") acts += `<button class="btn link" data-act="full">Action item owners</button>`;
+  } else if (it.bucket === "needs") {
     if (it.speakers && !openSpeakers.has(it.id)) acts = `<button class="btn primary" data-act="speakers" data-id="${it.id}">Name speakers</button><button class="btn" data-act="add" data-id="${it.id}">Add as is</button>`;
     else if (it.speakers) acts = `<button class="btn primary" data-act="add" data-id="${it.id}">Add to memory</button>`;
     else if (it.split) acts = `<button class="btn primary" data-act="add" data-id="${it.id}">Add work part</button><button class="btn" data-act="add" data-id="${it.id}">Add all</button>`;
@@ -402,7 +410,9 @@ document.addEventListener("click", (e) => {
     case "skip": { const u = move(it, "skip"); toast(`Left out "${it.title}"`, u); break; }
     case "remove": { const u = move(it, "skip"); toast(`Removed "${it.title}" from memory`, u); break; }
     case "speakers": openSpeakers.add(it.id); break;
-    case "full": toast("Opens the existing Meetings module for title, series and owners (not Actions)."); break;
+    case "name": { it.named = true; toast(`Names applied to "${it.title}". Quotes now say who spoke; nothing reloaded.`, () => { it.named = false; }); break; }
+    case "later": toast("Stays searchable as Speaker 1, 2, 3 until you name them."); break;
+    case "full": toast("Action item owners are their own step in the Meetings module (not Actions). They never hold up loading."); break;
     case "bulk": confirmingBulk = true; break;
     case "bulk-no": confirmingBulk = false; break;
     case "bulk-yes": {
