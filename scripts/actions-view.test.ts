@@ -2132,6 +2132,29 @@ console.log("LAT. OUTLOOK LABEL AUTO-TASK: create once, decided, retry cap, fail
       t("LTD-E-18 / AC-A.5 GUARD: not_checked with a stored to-do -> the SUBJECT title, never the to-do; no AI note", [e18.create, e18.title, e18.note], [1, "Q4 widget order", false]);
       const e19 = await one({ status: "not_checked", todo: null, proposalId: null } as V);
       t("LTD-E-19 not_checked / no_task_record -> subject title", [e19.create, e19.title], [1, "Q4 widget order"]);
+      // VERIFY-1 #1: a re-judge that comes back none / not_checked KEEPS the older judgement's proposalId (pipeline.ts
+      // X-5 keepId); a stale / absent verdict leaves the older proposal referencing the email. Neither may title the task.
+      const OLD = "Old AI to-do from an earlier classifier version";
+      const seedOld = (state?: "dismissed") => async (s: ReturnType<typeof memStore>) => {
+        await s.upsert(newP("pOld", OLD, "mb:a5"));
+        if (state) await s.decide(OWNS, "pOld", state);
+      };
+      const v1none = await one({ status: "none", todo: null, proposalId: "pOld", reason: "r" } as V, { seed: seedOld() });
+      const v1nc = await one({ status: "not_checked", todo: "Pay invoice", proposalId: "pOld", reason: "r" } as V, { seed: seedOld() });
+      t("LTD-V1-1a GUARD: none verdict carrying an older PROPOSED proposal -> the SUBJECT title, never the older to-do", [v1none.create, v1none.title, v1none.outcome], [1, "Q4 widget order", "created"]);
+      t("LTD-V1-1b GUARD: not_checked verdict carrying an older PROPOSED proposal -> the SUBJECT title", [v1nc.create, v1nc.title], [1, "Q4 widget order"]);
+      const v1dec = await one({ status: "none", todo: null, proposalId: "pOld" } as V, { seed: seedOld("dismissed") });
+      t("LTD-V1-1d a none verdict whose older proposal is DECIDED still stops creation (decided rule intact)", [v1dec.create, v1dec.outcome], [0, "decided"]);
+      {
+        // Stale (attachThreads passes null) or absent verdict, past grace: the older proposal still references the email.
+        const w = dw();
+        await seedOld()(w.store);
+        await w.pass([lr("a5", { thread: thr(null), at: ago(61) })]);
+        const w2 = dw();
+        await seedOld()(w2.store);
+        await w2.pass([lr("a5", { at: ago(61) })]);
+        t("LTD-V1-1c GUARD: stale / absent verdict + an older PROPOSED proposal of this email -> the SUBJECT title (AC-A.11)", [w.calls.create, w.board.at(-1)?.title, w2.calls.create, w2.board.at(-1)?.title], [1, "Q4 widget order", 1, "Q4 widget order"]);
+      }
     }
     {
       // AC-A.7 fallbacks (each creates in the FIRST pass with the subject title) + AC-A.8 + AC-A.15.

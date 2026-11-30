@@ -407,6 +407,11 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
           continue;
         }
       }
+      // VERIFY-1 #1: a stored proposal's TITLE is reused only when the CURRENT verdict is open (its own proposal, M-4).
+      // A none / not_checked re-judge keeps an OLDER judgement's proposalId (pipeline.ts X-5 keepId) whose title is
+      // that older to-do, so for those (and for a stale / absent verdict) the task gets the subject title (AC-A.5,
+      // A.6, A.11). A DECIDED proposal still stops creation whatever the verdict (AC-3.21 / O-4 / O-5).
+      const openVerdict = v?.status === "open";
       if (v?.proposalId) {
         const [p] = await deps.store.getMany(owners, [v.proposalId]);
         if (p && DECIDED.has(p.state)) {
@@ -414,7 +419,7 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
           await finish(row, "decided", p.id);
           continue;
         }
-        if (p && p.state === "proposed") pid = p.id;
+        if (openVerdict && p && p.state === "proposed") pid = p.id;
       }
       if (!pid) {
         // Every proposal that references THIS email (any title, any origin) -- and the needs-you judge's conversation
@@ -427,7 +432,9 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
           await finish(row, "decided", decided.id);
           continue;
         }
-        const open = prior.find((p) => p.sameItem && p.state === "proposed");
+        // VERIFY-1 #1: reuse an open proposal of this email only when it carries the title this pass would create;
+        // an older proposal (an earlier verdict's to-do) is never the title source here.
+        const open = prior.find((p) => p.sameItem && p.state === "proposed" && p.normTitle === normTitle);
         if (open) pid = open.id;
       }
       if (!pid) {
