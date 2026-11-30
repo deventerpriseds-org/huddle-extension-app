@@ -1979,7 +1979,7 @@ console.log("LAT. OUTLOOK LABEL AUTO-TASK: create once, decided, retry cap, fail
     // VERIFY-1 #2 / #3: `journey` is the CANONICAL description per task id (what readTaskDescription returns); `board` is
     // the MIRROR read. They start equal (seeded from the board) unless `journey` is given; `readFails` makes the read
     // return null (or throw); `noReader` drops the reader dep.
-    const dw = (o: { board?: { id: string; title: string; description?: string | null }[]; boardFails?: boolean; updFails?: boolean | "throw"; recs?: Map<string, Rec>; store?: ReturnType<typeof memStore>; createTaskId?: string | null | "default"; saveThrowsOn?: (r: Rec) => boolean; aiWait?: typeof WAIT | null; mirrorLag?: boolean; journey?: Map<string, string | null>; readFails?: boolean | "throw"; noReader?: boolean; parserText?: string | null } = {}) => {
+    const dw = (o: { board?: { id: string; title: string; description?: string | null }[]; boardFails?: boolean; updFails?: boolean | "throw"; recs?: Map<string, Rec>; store?: ReturnType<typeof memStore>; createTaskId?: string | null | "default"; saveThrowsOn?: (r: Rec) => boolean; aiWait?: typeof WAIT | null; mirrorLag?: boolean; journeyLag?: boolean; journey?: Map<string, string | null>; readFails?: boolean | "throw"; noReader?: boolean; parserText?: string | null } = {}) => {
       const store = o.store ?? memStore();
       const recs = o.recs ?? records();
       const board = o.board ?? [];
@@ -2013,7 +2013,7 @@ console.log("LAT. OUTLOOK LABEL AUTO-TASK: create once, decided, retry cap, fail
           if (o.updFails) return false;
           const t0 = board.find((x) => x.id === taskId);
           if (t0 && !o.mirrorLag) t0.description = description;
-          journey.set(taskId, description);
+          if (!o.journeyLag) journey.set(taskId, description);
           return true;
         },
         ...(o.noReader
@@ -2412,6 +2412,12 @@ console.log("LAT. OUTLOOK LABEL AUTO-TASK: create once, decided, retry cap, fail
         const w2 = dw({ store: h.store, recs: h.recs, board: h.board });
         await w2.pass([], { detailsRows: hrows() });
         t("LTD-SCOPE-D1 GUARD: 3 decided emails -> 1 approved proposal -> exactly 1 write (the EARLIEST-received email's block + journey's text); the other 2 untouched this pass, kind details_same_task", [w1.upd.length, w1.upd[0]?.taskId, line(w1.upd[0]?.description ?? "", "Subject: "), w1.upd[0]?.description.endsWith("\n\nowner text"), r1.kinds["autotask:details_same_task"], before, w1.calls.create, h.store.rows.size], [1, "TH", "Subject: Hand order two", true, 2, [JSON.stringify(decidedRec("pH")), JSON.stringify(decidedRec("pH"))], 0, 1]);
+        // The same 3 emails when journey's read does not yet show the first write either: only the once-per-task guard
+        // (not the marker check) keeps it to ONE write.
+        const hl = await handWorld();
+        const wl = dw({ store: hl.store, recs: hl.recs, board: hl.board, journeyLag: true, mirrorLag: true });
+        await wl.pass([], { detailsRows: hrows() });
+        t("LTD-SCOPE-D1b GUARD: 3 emails -> 1 task, the first write not yet visible anywhere -> still exactly 1 write in the pass", [wl.upd.length, wl.upd.map((u) => u.taskId)], [1, ["TH"]]);
         t("LTD-SCOPE-D1 next pass: 0 writes, all three emails recorded attached (the block is on the task), outcome stays decided", [w2.upd.length, ["mb:h1", "mb:h2", "mb:h3"].map((k) => [h.recs.get(k)?.outcome, h.recs.get(k)?.detailsAttached])], [0, [["decided", true], ["decided", true], ["decided", true]]]);
       }
       {
