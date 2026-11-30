@@ -796,13 +796,19 @@ try {
       // LAT-PG-F3D (VERIFY-1 #6): the details-row query FAILS -> creation still happens; the failure is a counted kind.
       await L.observe(O, [conv("lat-f3d", "lat-conv-f3d", "Test-label catering headcount")]);
       const beforeD = f3Creates;
-      const dRes = await A.runLabelAutoTaskPass(cfgL, sL, await asmL(), new Map(), [O], Date.now(), {
-        deps: f3Deps,
-        loadDetailsRows: async () => {
-          throw new Error("synthetic details query failure");
-        },
-      });
-      t("LAT-PG-F3D GUARD (real SQL, VERIFY-1 #6): the details query throws -> the labelled email is still created (1), kind details_load_failed", [f3Creates - beforeD, dRes?.created, dRes?.kinds["autotask:details_load_failed"], (await recF("lat-f3d"))?.outcome], [1, 1, 1, "created"]);
+      let dRes: Awaited<ReturnType<typeof A.runLabelAutoTaskPass>> | "threw" = null;
+      try {
+        dRes = await A.runLabelAutoTaskPass(cfgL, sL, await asmL(), new Map(), [O], Date.now(), {
+          deps: f3Deps,
+          loadDetailsRows: async () => {
+            throw new Error("synthetic details query failure");
+          },
+        });
+      } catch {
+        dRes = "threw";
+      }
+      const dOk = dRes && dRes !== "threw" ? dRes : null;
+      t("LAT-PG-F3D GUARD (real SQL, VERIFY-1 #6): the details query throws -> the pass does not throw, the labelled email is still created (1), kind details_load_failed", [dRes === "threw", f3Creates - beforeD, dOk?.created, dOk?.kinds["autotask:details_load_failed"], (await recF("lat-f3d"))?.outcome], [false, 1, 1, 1, "created"]);
       globalThis.fetch = realFetch;
       for (const [k, v] of [["JOURNEY_PROXY_URL", envBefore.url], ["JOURNEY_PROXY_TOKEN", envBefore.token]] as const) {
         if (v === undefined) delete process.env[k];
