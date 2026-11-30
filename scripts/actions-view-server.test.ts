@@ -722,6 +722,22 @@ try {
       const r3 = await pass();
       t("LAT-PG-F3b (real SQL): a later pass after both creates nothing more", [f3Creates, r3?.created ?? 0], [1, 0]);
 
+      // LAT-PG-SCOPE-D (scope addition 2026-11-30): loadDetailsRows on the REAL ledger also selects a `decided` record with
+      // a proposal while the email is labelled (or once its details step started); never on_board, never unlabelled+unstarted.
+      {
+        await L.observe(O, [em("lat-d1", ["Action Needed"]), em("lat-d2", []), em("lat-d3", ["Action Needed"]), em("lat-d4", []), em("lat-d5", ["Action Needed"])]);
+        const setRec = (id: string, rec: unknown) => pool.query(`UPDATE chat.correspondence_ledger SET result_ids = COALESCE(result_ids, '{}'::jsonb) || jsonb_build_object('autotask', $2::jsonb) WHERE source_item_id = $1`, [id, JSON.stringify(rec)]);
+        await setRec("lat-d1", { proposalId: "lat-pd", attempts: 0, done: true, outcome: "decided" });
+        await setRec("lat-d2", { proposalId: "lat-pd", attempts: 0, done: true, outcome: "decided" });
+        await setRec("lat-d3", { proposalId: "lat-pd", attempts: 0, done: true, outcome: "on_board" });
+        await setRec("lat-d4", { proposalId: "lat-pd", attempts: 0, done: true, outcome: "decided", details: "failed", detailsAttempts: 1 });
+        await setRec("lat-d5", { proposalId: null, attempts: 0, done: true, outcome: "decided" });
+        const dl = (await A.loadDetailsRows([O])).map((r) => r.sourceItemId).filter((x) => x.startsWith("lat-d")).sort();
+        t("LAT-PG-SCOPE-D (real SQL): decided + labelled -> selected; decided + started -> selected; decided unlabelled unstarted, on_board, decided without a proposal -> not", dl, ["lat-d1", "lat-d4"]);
+        // Close these rows for BOTH steps so the passes below neither create for them nor back-fill them.
+        await pool.query(`UPDATE chat.correspondence_ledger SET result_ids = result_ids || '{"autotask":{"proposalId":null,"attempts":0,"done":true,"outcome":"decided"}}'::jsonb WHERE source_item_id LIKE 'lat-d%'`);
+      }
+
       // LAT-PG-F3L: the lock query FAILS -> the pass creates nothing (never create without the lock).
       await L.observe(O, [conv("lat-f3c", "lat-conv-f3c", "Test-label badge printing")]);
       const before = f3Creates;

@@ -2388,6 +2388,63 @@ console.log("LAT. OUTLOOK LABEL AUTO-TASK: create once, decided, retry cap, fail
       t("LTD-E-27 a later labelled reply -> decided, 0 writes", [w2.recs.get("mb:C2")?.outcome, w2.upd.length, w2.calls.create], ["decided", 0, 0]);
     }
     {
+      // Scope addition 2026-11-30: labelled emails whose outcome is `decided` because the owner APPROVED the proposal by
+      // hand (Actions view). Synthetic: 3 emails -> 1 approved proposal -> 1 open journey task.
+      const decidedRec = (pid: string, o: Partial<Rec> = {}): Rec => ({ proposalId: pid, attempts: 0, done: true, outcome: "decided", ...o });
+      const handWorld = async (o: { state?: "approved" | "dismissed" | "completed" | "delegated"; inBoard?: boolean; recs?: Map<string, Rec>; journeyDesc?: string } = {}) => {
+        const store = memStore();
+        await seedApproved(store, "pH", "Synthetic hand-approved order", "mb:h1", "TH");
+        if (o.state && o.state !== "approved") await store.decide(OWNS, "pH", o.state);
+        const board = o.inBoard === false ? [] : [{ id: "TH", title: "Synthetic hand-approved order", description: o.journeyDesc ?? "owner text" }];
+        const recs = o.recs ?? new Map<string, Rec>([["mb:h1", decidedRec("pH")], ["mb:h2", decidedRec("pH")], ["mb:h3", decidedRec("pH")]]);
+        return { store, board, recs };
+      };
+      const hrows = () => [
+        lr("h1", { subject: "Hand order one", receivedAt: "2026-11-30T14:05:00Z" }),
+        lr("h2", { subject: "Hand order two", receivedAt: "2026-11-30T13:00:00Z" }),
+        lr("h3", { subject: "Hand order three", receivedAt: "2026-11-30T15:00:00Z" }),
+      ];
+      {
+        const h = await handWorld();
+        const w1 = dw({ store: h.store, recs: h.recs, board: h.board });
+        const r1 = await w1.pass([], { detailsRows: hrows() });
+        const before = [JSON.stringify(h.recs.get("mb:h1")), JSON.stringify(h.recs.get("mb:h3"))];
+        const w2 = dw({ store: h.store, recs: h.recs, board: h.board });
+        await w2.pass([], { detailsRows: hrows() });
+        t("LTD-SCOPE-D1 GUARD: 3 decided emails -> 1 approved proposal -> exactly 1 write (the EARLIEST-received email's block + journey's text); the other 2 untouched this pass, kind details_same_task", [w1.upd.length, w1.upd[0]?.taskId, line(w1.upd[0]?.description ?? "", "Subject: "), w1.upd[0]?.description.endsWith("\n\nowner text"), r1.kinds["autotask:details_same_task"], before, w1.calls.create, h.store.rows.size], [1, "TH", "Subject: Hand order two", true, 2, [JSON.stringify(decidedRec("pH")), JSON.stringify(decidedRec("pH"))], 0, 1]);
+        t("LTD-SCOPE-D1 next pass: 0 writes, all three emails recorded attached (the block is on the task), outcome stays decided", [w2.upd.length, ["mb:h1", "mb:h2", "mb:h3"].map((k) => [h.recs.get(k)?.outcome, h.recs.get(k)?.detailsAttached])], [0, [["decided", true], ["decided", true], ["decided", true]]]);
+      }
+      {
+        const out: unknown[] = [];
+        for (const state of ["dismissed", "completed", "delegated"] as const) {
+          const h = await handWorld({ state });
+          const w = dw({ store: h.store, recs: h.recs, board: h.board });
+          await w.pass([], { detailsRows: hrows() });
+          out.push([state, w.upd.length, w.reads.length, h.recs.get("mb:h2")?.details]);
+        }
+        t("LTD-SCOPE-D2 GUARD: decided email whose proposal is dismissed / completed / delegated -> 0 writes, 0 journey reads, terminal not_open", out, [["dismissed", 0, 0, "not_open"], ["completed", 0, 0, "not_open"], ["delegated", 0, 0, "not_open"]]);
+      }
+      {
+        const ob = await handWorld({ recs: new Map([["mb:h1", { proposalId: "pH", attempts: 0, done: true, outcome: "on_board" } as Rec]]) });
+        const wob = dw({ store: ob.store, recs: ob.recs, board: ob.board });
+        await wob.pass([], { detailsRows: [hrows()[0]] });
+        const no = await handWorld({ inBoard: false });
+        const wno = dw({ store: no.store, recs: no.recs, board: no.board });
+        await wno.pass([], { detailsRows: hrows() });
+        const ul = await handWorld();
+        const wul = dw({ store: ul.store, recs: ul.recs, board: ul.board });
+        await wul.pass([], { detailsRows: hrows().map((r) => ({ ...r, categories: [] })) });
+        t("LTD-SCOPE-D3 on_board (pre-existing task, Q-5) -> never touched; decided but task not open -> 0 writes, not_open; decided but email no longer labelled -> untouched", [wob.upd.length, wob.calls.save, wno.upd.length, no.recs.get("mb:h2")?.details, wul.upd.length, wul.calls.save], [0, 0, 0, "not_open", 0, 0]);
+      }
+      {
+        // A created record and a hand-approved decided email on the SAME task in one pass: the creating email writes.
+        const h = await handWorld({ recs: new Map<string, Rec>([["mb:h3", { ...oldRec("pH"), details: "failed", detailsAttempts: 1, label: "Action Needed" }], ["mb:h2", decidedRec("pH")]]) });
+        const w = dw({ store: h.store, recs: h.recs, board: h.board });
+        await w.pass([], { detailsRows: [hrows()[1], hrows()[2]] });
+        t("LTD-SCOPE-D4 created + decided on one task -> 1 write, describing the email that CREATED it (even though the decided one arrived earlier)", [w.upd.length, line(w.upd[0]?.description ?? "", "Subject: ")], [1, "Subject: Hand order three"]);
+      }
+    }
+    {
       // AC-B.17 / AC-C.6 / AC-P.2: 13 back-fills share the per-pass cap and the ONE board read; the rest next pass.
       const store = memStore();
       const recs = records();
@@ -2454,6 +2511,7 @@ console.log("LAT. OUTLOOK LABEL AUTO-TASK: create once, decided, retry cap, fail
       const pass = srv.slice(srv.indexOf("export async function runLabelAutoTaskPass("), srv.indexOf("// ── AC8 (verifier"));
       t("LTD-AC-B.17 / B.19 the heartbeat binding: details rows by RECORD (loadDetailsRows), same lock, the writer and the zone handed in", [pass.includes("attachThreads(await loadDetailsRows(owners), assembled, s, verdicts)"), pass.indexOf("loadDetailsRows") > pass.indexOf("withLabelAutoTaskLock("), pass.includes("updateTaskDescription: taskDescriptionWriterFor({ entra_email: cfg.owner })"), pass.includes("timeZone: s.timeZone")], [true, true, true, true]);
       const ld = srv.slice(srv.indexOf("export async function loadDetailsRows("), srv.indexOf("/** Verifier V-2: EVERY email ledger row"));
+      t("LTD-SCOPE-D5 loadDetailsRows also selects `decided` records with a proposal, only while labelled or once started (never on_board)", [ld.includes("result_ids->'autotask'->>'outcome' = 'decided' AND (result_ids->'autotask'->>'proposalId') IS NOT NULL"), ld.includes("result_ids->'autotask' ? 'details'"), ld.includes("content->'categories' <> '[]'::jsonb"), /on_board/.test(ld)], [true, true, true, false]);
       t("LTD-AC-B.19 / B.20 loadDetailsRows selects by record (no categories filter) and keeps purged rows", [ld.includes("result_ids->'autotask'->>'outcome' = 'created'"), /jsonb_array_length\(content->'categories'\)/.test(ld), ld.includes("(content IS NULL OR content_purged_at IS NOT NULL) AS purged")], [true, false, true]);
     }
 

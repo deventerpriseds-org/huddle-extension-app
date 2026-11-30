@@ -31,6 +31,12 @@
 //  - retries and the back-fill of already-created tasks are selected by RECORD and written only while the task id
 //    is in the pass's one board read (AC-B.9, C.2..C.6); a pre-existing record is back-filled only while its email
 //    still carries a configured label (owner scope 2026-11-30).
+// 2026-11-30 VERIFY-1 fixes (docs/qc-evidence/FIX-verify1-actions-label-task-details.md):
+//  - only a CURRENT open verdict's proposal titles the task; none / not_checked / stale -> the subject (#1);
+//  - every write is `block + journey's CURRENT description`, read from journey, never the mirror; unreadable -> no
+//    write (#2 Q-2 always keep, #3);
+//  - scope addition: a labelled `decided` email whose proposal the owner APPROVED by hand is back-filled too, ONE block
+//    per journey task (earliest-received email wins).
 
 import type { ActionVerdict } from "../correspondence/action-classify";
 import { matchedAutoTaskLabel, labelTaskTitle } from "../correspondence/email-labels";
@@ -93,7 +99,11 @@ export function detailsIsTerminal(r: AutoTaskRecord | null | undefined): boolean
  *  already started the step keeps going even if the label was removed since (AC-B.19). */
 export function detailsCandidate(r: Pick<LabelEmailRow, "record" | "categories">, labels: readonly string[]): boolean {
   const rec = r.record;
-  if (!rec || rec.outcome !== "created" || !rec.done || detailsIsTerminal(rec)) return false;
+  // Scope addition 2026-11-30 (owner goal, FIX-verify1 log): a labelled email whose outcome is `decided` because the
+  // owner APPROVED its proposal by hand (Actions view) is back-filled too; the pass checks the proposal is `approved`
+  // with a task id. Never `on_board` (a pre-existing task, Q-5), never any other outcome.
+  const eligible = rec?.outcome === "created" || (rec?.outcome === "decided" && !!rec.proposalId);
+  if (!rec || !eligible || !rec.done || detailsIsTerminal(rec)) return false;
   if (rec.details === undefined) return !!matchedAutoTaskLabel(r.categories, labels);
   return true;
 }
@@ -327,6 +337,10 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
   // ── Section 4: the details write (fixed text, no model call), shared by the creating pass and the retry step ──
   let detailsWrites = 0;
   const touched = new Set<string>();
+  /** Scope addition: ONE block per journey task per pass. Several emails can point at the same task (hand-approved
+   *  proposals shared by a conversation); the first in the deterministic order below writes, the rest wait a pass and
+   *  then find the block already there (AC-B.11 marker check -> recorded attached, 0 writes). */
+  const claimedTasks = new Set<string>();
   const detailsRoom = () => detailsWrites < DETAILS_PER_PASS && !pastDeadline();
   const blockFor = (row: LabelEmailRow, label: string) => {
     const v = row.thread?.verdict ?? null;
@@ -545,6 +559,7 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
           closeConv(row, "created", pid);
           // Q-2 ALWAYS KEEP (VERIFY-1 #2): journey's parser text is read from journey and kept under the block; it holds
           // the part of a long to-do journey moved out of the title. Unreadable now -> nothing written, retried later.
+          claimedTasks.add(taskId);
           await writeDetails(row, base, taskId, r.row.title, blockFor(row, label));
         }
         continue;
@@ -569,7 +584,15 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
   // ── Sections 4 + 5: details retries and the back-fill of already-created tasks. Same lock, same deadline, same ONE
   // board read (AC-P.2). A task is written only while its id is in that read (open = not DONE / completed; BLOCKED
   // counts as open): journey would write a DONE task's description, so the gate is Huddle's (M-6, AC-B.9).
-  const retries = detailsTodo.filter((r) => !touched.has(r.sourceItemId));
+  // Deterministic order (scope addition): records that CREATED their task first, then the earliest-received email
+  // (content.receivedAt, else item_at; unparseable last), then the ledger id. The first eligible row of a task writes it.
+  const receivedMs = (r: LabelEmailRow) => {
+    const ms = Date.parse(String(r.receivedAt ?? r.at ?? ""));
+    return Number.isFinite(ms) ? ms : Number.POSITIVE_INFINITY;
+  };
+  const retries = detailsTodo
+    .filter((r) => !touched.has(r.sourceItemId))
+    .sort((a, b) => (a.record?.outcome === "created" ? 0 : 1) - (b.record?.outcome === "created" ? 0 : 1) || receivedMs(a) - receivedMs(b) || (a.sourceItemId < b.sourceItemId ? -1 : a.sourceItemId > b.sourceItemId ? 1 : 0));
   if (retries.length && detailsOn) {
     if (!board) {
       // AC-B.9: board read failed -> 0 details writes, nothing charged.
@@ -577,9 +600,9 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
       return res;
     }
     const pids = [...new Set(retries.map((r) => r.record?.proposalId).filter((x): x is string => !!x))];
-    let taskIdOf: Map<string, string | null>;
+    let propOf: Map<string, { taskId: string | null; state: string }>;
     try {
-      taskIdOf = new Map((pids.length ? await deps.store.getMany(owners, pids) : []).map((p) => [p.id, p.taskId ?? null]));
+      propOf = new Map((pids.length ? await deps.store.getMany(owners, pids) : []).map((p) => [p.id, { taskId: p.taskId ?? null, state: String(p.state) }]));
     } catch {
       kind("details_lookup_failed");
       return res;
@@ -592,7 +615,14 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
       }
       const rec = row.record!;
       try {
-        const taskId = rec.proposalId ? taskIdOf.get(rec.proposalId) ?? null : null;
+        const prop = rec.proposalId ? propOf.get(rec.proposalId) ?? null : null;
+        // Scope addition: a `decided` email only when its proposal was APPROVED (never dismissed / completed /
+        // delegated): terminal otherwise, nothing written.
+        if (rec.outcome === "decided" && prop && prop.state !== "approved") {
+          await detailsTerminal(row, rec, "not_open");
+          continue;
+        }
+        const taskId = prop?.taskId ?? null;
         // AC-C.5: no recorded task id -> terminal (never matched by title: a title match could be a different task).
         if (!taskId) {
           await detailsTerminal(row, rec, "no_task_id");
@@ -621,6 +651,13 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
           await detailsTerminal(row, rec, "unavailable");
           continue;
         }
+        // Scope addition: once per TASK. Another email already took this task this pass -> skipped (no record write,
+        // nothing charged); next pass it finds the block and is recorded attached.
+        if (claimedTasks.has(taskId)) {
+          kind("details_same_task");
+          continue;
+        }
+        claimedTasks.add(taskId);
         // AC-B.12 + VERIFY-1 #3: the owner's (or journey's) CURRENT text, read from journey, is kept below the block. The
         // mirror's title is only the search key for that read; the mirror's description is never written back.
         await writeDetails(row, { ...rec, label }, taskId, task.title, blockFor(row, label));

@@ -377,3 +377,16 @@ mirror, on every pass (VERIFY-1 #3); when it cannot be read that pass, nothing i
 `autotask:details_read_failed`, one details attempt spent, retried next pass, bounded by DETAILS_MAX_ATTEMPTS).
 This supersedes the last sentence of AC-B.12 ("`<block>` alone") and adds one READ-ONLY journey tool (`get_tasks`)
 to AC-B.16's "`update_task` only" (the only WRITE is still `update_task` with `{task_id, description}`).
+
+**Scope addition to section C (owner goal "the email details attached so I know which one drove its creation",
+coordinator 2026-11-30, measured live: 9 such emails -> 6 proposals).** The back-fill ALSO covers labelled emails whose
+autotask outcome is `decided` because the owner APPROVED the proposal by hand from the Actions view. Same rules as
+section 4/5: the proposal must be `approved` with a known task id (dismissed / completed / delegated -> terminal
+`not_open`, 0 writes); the task id must be in the pass's single board read; journey's CURRENT description is kept
+under the block (Q-2 always keep, read from journey); bounded retries; counts-only logs. ONCE PER TASK: several emails
+can point at the same proposal; per pass the first eligible email in a deterministic order writes (a record that
+CREATED the task first, then the earliest-received email, then the ledger id), the rest are skipped
+(`autotask:details_same_task`) and next pass find the block and are recorded attached with 0 writes. Never for
+`on_board` (a pre-existing task, Q-5). Selection: `decided` with a proposal, only while the email is labelled or once
+its details step has started. Tests LTD-SCOPE-D1..D5 (scripts/actions-view.test.ts); log
+docs/qc-evidence/FIX-verify1-actions-label-task-details.md.
