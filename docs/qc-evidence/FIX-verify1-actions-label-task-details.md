@@ -148,3 +148,27 @@ touched by this change; flagged as a flaky pre-existing test, not investigated.
 Not measured here: which of the live 9 emails / 6 proposals are labelled now, and how many of the 6 tasks are open
 (that is AC-C.1-style live counting, outside this brief). The first deployed pass writes at most one block per task.
 
+## Finding 4 (LOW): strip edges (block not at the top; owner text directly under the block)
+Change (email-details-block.ts `stripEmailDetailsBlock`): no longer "leading block only, then everything after its
+first blank line". It now removes EVERY details block wherever it sits: a block = a marker line followed by `Sender: `,
+`Subject: `, `Received: ` lines (+ an optional `AI note: ` line); the writer's own blank separator after a block is
+dropped; blank lines left at either end are dropped; every other line is kept. A lone owner line that only looks like
+the marker (no Sender/Subject/Received under it) is kept. No block -> returned byte-for-byte. The stored description is
+never changed (the strip only feeds rule 2 of `matchOpenTitle`). create-task-core.ts: comment only.
+Tests:
+- `LTD-V1-4a GUARD` block at the top with NO blank line, owner text ABOVE the block, block in the MIDDLE, block with no
+  AI note -> only the owner's text remains.
+- `LTD-V1-4b` lone marker-looking owner line kept; no block -> byte-for-byte; CRLF block mid-text removed.
+- `LTD-V1-4c GUARD` (report P4c) owner text above the block: "Reply to vendor Sam Widget invoice" is no longer swallowed
+  by "Reply to vendor" (same decision as owner text alone); the owner's own words still match.
+- `LTD-V1-4d GUARD` owner text directly under the block (no blank line) and the middle case are read by rule 2; block
+  words in the middle case do not match.
+- The existing `LTD strip ...` and `LTD-AC-B.13 ...` cases pass unchanged.
+Mutations:
+| id | defect reinstated | named test | result |
+|---|---|---|---|
+| F4-a | strip only a block at the very start (`startsWith` instead of `includes`) | LTD-V1-4c GUARD | FIRED (control EQUIVALENT), exit 0 |
+| F4-b | everything after the first block dropped (owner text under it ignored) | LTD-V1-4d GUARD | FIRED (control EQUIVALENT), exit 0 |
+Suites: tsc exit 0; actions-view 461/0; actions-view-server 64/0; the nine other suites unchanged, 0 failed; bun test x4
+161/0.
+
