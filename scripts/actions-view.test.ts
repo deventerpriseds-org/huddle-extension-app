@@ -2305,14 +2305,16 @@ console.log("LAT. OUTLOOK LABEL AUTO-TASK: create once, decided, retry cap, fail
     }
 
     // ── Retry / back-fill step (AC-B.9..B.12, B.19, B.20, C.2..C.7) ──
-    const retryWorld = async (o: { taskId?: string | null; inBoard?: boolean; desc?: string | null; rec?: Rec; boardFails?: boolean; categories?: unknown; purged?: boolean; verdict?: V | null; updFails?: boolean } = {}) => {
+    const retryWorld = async (o: { taskId?: string | null; inBoard?: boolean; desc?: string | null; rec?: Rec; boardFails?: boolean; categories?: unknown; purged?: boolean; verdict?: V | null; updFails?: boolean; journeyDesc?: string | null; readFails?: boolean | "throw" } = {}) => {
       const store = memStore();
       const taskId = o.taskId === undefined ? "T1" : o.taskId;
       await seedApproved(store, "pr", "Synthetic widget order", "mb:r", taskId);
       const board = o.inBoard === false ? [] : [{ id: "T1", title: "Synthetic widget order", description: o.desc === undefined ? "" : o.desc }];
       const recs = records();
       recs.set("mb:r", o.rec ?? oldRec("pr"));
-      const w = dw({ store, recs, board, boardFails: o.boardFails, updFails: o.updFails });
+      // VERIFY-1 #3: journey (canonical) may differ from the mirror board; by default they agree.
+      const journey = new Map<string, string | null>(o.journeyDesc !== undefined ? [["T1", o.journeyDesc]] : board.map((x) => [x.id, x.description ?? null] as [string, string | null]));
+      const w = dw({ store, recs, board, boardFails: o.boardFails, updFails: o.updFails, journey, readFails: o.readFails });
       const row = lr("r", { categories: o.categories ?? SEED, purged: o.purged, ...(o.verdict !== undefined ? { thread: thr(o.verdict) } : {}) });
       const r = await w.pass([], { detailsRows: [row] });
       return { w, r, rec: recs.get("mb:r"), row, store };
@@ -2323,6 +2325,14 @@ console.log("LAT. OUTLOOK LABEL AUTO-TASK: create once, decided, retry cap, fail
       t("LTD-AC-C.3 GUARD: the back-fill creates nothing: createTask 0, no proposal written, proposal unchanged", [a.w.calls.create, a.store.rows.size, [...a.store.rows.values()][0]?.state, [...a.store.rows.values()][0]?.taskId, [...a.store.rows.values()][0]?.title], [0, 1, "approved", "T1", "Synthetic widget order"]);
       const b = await retryWorld({ desc: "call first" });
       t("LTD-AC-B.12 / E-31 GUARD: owner text on the task -> block + blank line + his text byte-for-byte", b.w.upd[0]?.description, `${blk()}\n\ncall first`);
+      // VERIFY-1 #3: the mirror missed the owner's newer edit. The write is based on journey's CURRENT text, never the mirror's.
+      const m = await retryWorld({ desc: "call first", journeyDesc: "call first, then email Pat" });
+      t("LTD-V1-3a GUARD: mirror 'call first', journey 'call first, then email Pat' -> block + journey's text; the read used the task id", [m.w.upd.length, m.w.upd[0]?.description, m.w.reads[0]?.taskId, m.w.reads[0]?.title, m.rec?.detailsAttached], [1, `${blk()}\n\ncall first, then email Pat`, "T1", "Synthetic widget order", true]);
+      const rf = await retryWorld({ desc: "call first", readFails: true });
+      const rt = await retryWorld({ desc: "call first", readFails: "throw" });
+      t("LTD-V1-3b GUARD: journey unreadable this pass -> 0 writes (never the mirror text), kind details_read_failed, one attempt spent, not attached", [rf.w.upd.length, rf.r.kinds["autotask:details_read_failed"], rf.rec?.detailsAttempts, rf.rec?.details, rf.rec?.detailsAttached ?? false, rt.w.upd.length, rt.rec?.details], [0, 1, 1, "failed", false, 0, "failed"]);
+      const jm = await retryWorld({ desc: "call first", journeyDesc: `${blk()}\n\ncall first` });
+      t("LTD-V1-3c journey's text already starts with the block (mirror lags a successful write) -> 0 writes, recorded attached", [jm.w.upd.length, jm.rec?.detailsAttached, jm.r.kinds["autotask:details_already_attached"]], [0, true, 1]);
       const c = await retryWorld({ inBoard: false });
       t("LTD-AC-B.9 / AC-C.4 / E-28 / E-29 GUARD: T not in the open read -> 0 writes, terminal not_open", [c.w.upd.length, c.rec?.details, LT.detailsIsTerminal(c.rec), c.r.kinds["autotask:details_not_open"]], [0, "not_open", true, 1]);
       // ... and it stays skipped even if the task is reopened later (terminal).

@@ -350,8 +350,9 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
    *  failure never touches the task, the proposal or `done` (AC-B.6); it only spends one of DETAILS_MAX_ATTEMPTS
    *  (AC-B.7). VERIFY-1 #2 (Q-2 always keep): the written description is `block + journey's CURRENT text`; when that
    *  text cannot be read this attempt, NOTHING is written (kind details_read_failed) and a later pass retries.
-   *  `mirrorText` (retry / back-fill only): the mirror's description, used instead of the journey read. */
-  const writeDetails = async (row: LabelEmailRow, base: AutoTaskRecord, taskId: string, title: string, block: string, mirrorText?: string | null): Promise<void> => {
+   *  VERIFY-1 #3: every pass (creating, retry, back-fill) bases the write on journey's CURRENT text, never the mirror's
+   *  (the mirror is eventually consistent and may have missed the owner's newer edit). */
+  const writeDetails = async (row: LabelEmailRow, base: AutoTaskRecord, taskId: string, title: string, block: string): Promise<void> => {
     const n = (base.detailsAttempts ?? 0) + 1;
     const attempting: AutoTaskRecord = { ...base, details: "attempting", detailsAttempts: n };
     try {
@@ -372,22 +373,17 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
       if (gave) kind("details_gave_up");
       await save(row, { ...attempting, details: gave ? "gave_up" : "failed", ...(gave ? { detailsGaveUp: true } : {}) });
     };
-    let existing: string | null;
-    if (mirrorText !== undefined) {
-      existing = mirrorText;
-    } else {
-      let cur: { description: string | null } | null = null;
-      try {
-        cur = await deps.readTaskDescription!(taskId, title);
-      } catch {
-        cur = null;
-      }
-      if (!cur) {
-        await failed("details_read_failed");
-        return;
-      }
-      existing = typeof cur.description === "string" ? cur.description : null;
+    let cur: { description: string | null } | null = null;
+    try {
+      cur = await deps.readTaskDescription!(taskId, title);
+    } catch {
+      cur = null;
     }
+    if (!cur) {
+      await failed("details_read_failed");
+      return;
+    }
+    const existing = typeof cur.description === "string" ? cur.description : null;
     // AC-B.11 on journey's own text: the block is already there (a crash after a successful write) -> record, no write.
     if (startsWithEmailDetails(existing)) {
       res.detailsAttached++;
@@ -625,8 +621,9 @@ export async function runLabelAutoTask(owner: string, owners: string[], rows: re
           await detailsTerminal(row, rec, "unavailable");
           continue;
         }
-        // AC-B.12: not the creating pass -> the owner's (or journey's) existing text is kept below the block.
-        await writeDetails(row, { ...rec, label }, taskId, task.title, blockFor(row, label), task.description ?? null);
+        // AC-B.12 + VERIFY-1 #3: the owner's (or journey's) CURRENT text, read from journey, is kept below the block. The
+        // mirror's title is only the search key for that read; the mirror's description is never written back.
+        await writeDetails(row, { ...rec, label }, taskId, task.title, blockFor(row, label));
       } catch {
         res.detailsFailed++;
         kind("details_failed");
