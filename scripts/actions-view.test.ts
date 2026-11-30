@@ -1976,7 +1976,7 @@ console.log("LAT. OUTLOOK LABEL AUTO-TASK: create once, decided, retry cap, fail
     const line = (b: string, head: string) => b.split("\n").find((l) => l.startsWith(head)) ?? null;
 
     // A world with the details writer: a call log, an update that can fail / throw, a board that can carry descriptions.
-    const dw = (o: { board?: { id: string; title: string; description?: string | null }[]; boardFails?: boolean; updFails?: boolean | "throw"; recs?: Map<string, Rec>; store?: ReturnType<typeof memStore>; createTaskId?: string | null | "default"; saveThrowsOn?: (r: Rec) => boolean; aiWait?: typeof WAIT | null } = {}) => {
+    const dw = (o: { board?: { id: string; title: string; description?: string | null }[]; boardFails?: boolean; updFails?: boolean | "throw"; recs?: Map<string, Rec>; store?: ReturnType<typeof memStore>; createTaskId?: string | null | "default"; saveThrowsOn?: (r: Rec) => boolean; aiWait?: typeof WAIT | null; mirrorLag?: boolean } = {}) => {
       const store = o.store ?? memStore();
       const recs = o.recs ?? records();
       const board = o.board ?? [];
@@ -2005,7 +2005,7 @@ console.log("LAT. OUTLOOK LABEL AUTO-TASK: create once, decided, retry cap, fail
           if (o.updFails === "throw") throw new Error("journey");
           if (o.updFails) return false;
           const t0 = board.find((x) => x.id === taskId);
-          if (t0) t0.description = description;
+          if (t0 && !o.mirrorLag) t0.description = description;
           return true;
         },
         timeZone: TZ,
@@ -2282,11 +2282,11 @@ console.log("LAT. OUTLOOK LABEL AUTO-TASK: create once, decided, retry cap, fail
       const board: { id: string; title: string; description?: string | null }[] = [];
       let n = 0;
       for (const cats of [SEED, SEED, [], SEED, SEED]) {
-        const w = dw({ recs, store, board });
+        const w = dw({ recs, store, board, mirrorLag: true });
         await w.pass(cats.length ? [lr("b10", { categories: cats, at: ago(120) })] : [], { detailsRows: [lr("b10", { categories: cats })] });
         n += w.upd.length;
       }
-      t("LTD-AC-B.10 GUARD: details written once across passes, a restart and a label remove / re-add", [n, recs.get("mb:b10")?.detailsAttached, store.rows.size], [1, true, 1]);
+      t("LTD-AC-B.10 GUARD: details written once across passes, a restart and a label remove / re-add, with the board not yet showing the write (mirror lag)", [n, recs.get("mb:b10")?.detailsAttached, store.rows.size], [1, true, 1]);
     }
     {
       // AC-B.14: alreadyOnBoard / meta guard -> no details write.
