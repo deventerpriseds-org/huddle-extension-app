@@ -1946,7 +1946,737 @@ console.log("LAT. OUTLOOK LABEL AUTO-TASK: create once, decided, retry cap, fail
       t("LAT-DL the deadline is re-checked right before the create (slow lookups) -> 0 creates, deferred, no attempt", [w3.calls.create, r3.deferred, w3.recs.get("mb:dlx")?.attempts ?? 0], [0, 1, 0]);
     }
   }
-  t("LAT readAutoTaskRecord malformed -> null / safe defaults", [LT.readAutoTaskRecord(null), LT.readAutoTaskRecord([1]), LT.readAutoTaskRecord({ attempts: -3, done: "yes" })], [null, null, { proposalId: null, attempts: 0, done: false, outcome: "create_failed" }]);
+  // ── LTD. AC-actions-label-task-details: wait for the AI's to-do (section 3), attach the email details (section 4),
+  // back-fill the labelled created tasks (section 5), public-safe logs (section 6). Synthetic data only.
+  console.log("LTD. LABEL AUTO-TASK: wait for the AI, email details block, back-fill");
+  {
+    const DB = await import("../src/features/huddle/lib/actions/email-details-block");
+    const AS = await import("../src/features/huddle/lib/actions/actions.server");
+    const AX = await import("../src/features/huddle/lib/actions/actions");
+    const CT = await import("../src/features/huddle/lib/tasks/create-task-core");
+    const { readFileSync } = await import("node:fs");
+    type V = NonNullable<NonNullable<LRow["thread"]>["verdict"]>;
+    const TZ = "America/New_York";
+    const NOWMS = Date.parse("2026-11-30T15:00:00Z");
+    const ago = (min: number) => new Date(NOWMS - min * 60_000).toISOString();
+    const WAIT = { aiOn: true, capLeft: true, graceMinutes: 60, nowMs: NOWMS };
+    const FROM = { name: "Pat Example", address: "pat@example.test" };
+    const lr = (id: string, o: Partial<LRow> = {}): LRow => er(id, { subject: "RE: Q4 widget order", at: ago(5), from: FROM, receivedAt: "2026-11-30T14:05:00Z", inPlan: true, ...o });
+    const open = (o: Partial<V> = {}): V => ({ status: "open", todo: "Send the Q4 widget order", proposalId: null, onBoard: false, reason: "The sender asks you to confirm the order quantity by Friday.", ...o });
+    const thr = (verdict: V | null, conversationKey: string | null = null) => ({ conversationKey, verdict });
+    const EXAMPLE = [
+      "From email (Outlook label: Action Needed)",
+      "Sender: Pat Example <pat@example.test>",
+      "Subject: RE: Q4 widget order",
+      "Received: Mon, Nov 30, 2026, 9:05 AM (America/New_York)",
+      "AI note: The sender asks you to confirm the order quantity by Friday.",
+    ].join("\n");
+    const blk = (o: Partial<import("../src/features/huddle/lib/actions/email-details-block").EmailDetailsInput> = {}) =>
+      DB.buildEmailDetailsBlock({ label: "Action Needed", from: FROM, subject: "RE: Q4 widget order", receivedAt: "2026-11-30T14:05:00Z", itemAt: null, timeZone: TZ, aiNote: null, ...o });
+    const line = (b: string, head: string) => b.split("\n").find((l) => l.startsWith(head)) ?? null;
+
+    // A world with the details writer: a call log, an update that can fail / throw, a board that can carry descriptions.
+    // VERIFY-1 #2 / #3: `journey` is the CANONICAL description per task id (what readTaskDescription returns); `board` is
+    // the MIRROR read. They start equal (seeded from the board) unless `journey` is given; `readFails` makes the read
+    // return null (or throw); `noReader` drops the reader dep.
+    const dw = (o: { board?: { id: string; title: string; description?: string | null }[]; boardFails?: boolean; updFails?: boolean | "throw"; recs?: Map<string, Rec>; store?: ReturnType<typeof memStore>; createTaskId?: string | null | "default"; saveThrowsOn?: (r: Rec) => boolean; aiWait?: typeof WAIT | null; mirrorLag?: boolean; journeyLag?: boolean; journey?: Map<string, string | null>; readFails?: boolean | "throw"; noReader?: boolean; parserText?: string | null } = {}) => {
+      const store = o.store ?? memStore();
+      const recs = o.recs ?? records();
+      const board = o.board ?? [];
+      const journey = o.journey ?? new Map(board.map((x) => [x.id, x.description ?? null] as [string, string | null]));
+      const parserText = o.parserText === undefined ? "parser text" : o.parserText;
+      const reads: { taskId: string; title: string }[] = [];
+      const calls = { create: 0, board: 0, save: 0 };
+      const upd: { taskId: string; description: string }[] = [];
+      const deps: import("../src/features/huddle/lib/actions/label-autotask").LabelAutoTaskDeps = {
+        store,
+        openTasks: async () => {
+          calls.board++;
+          if (o.boardFails) throw new Error("board");
+          return board.map((x) => ({ ...x }));
+        },
+        createTask: async (title: string) => {
+          calls.create++;
+          const id = o.createTaskId === undefined || o.createTaskId === "default" ? `task-${calls.create}` : o.createTaskId;
+          board.push({ id: id ?? `x-${calls.create}`, title, description: parserText });
+          if (id) journey.set(id, parserText);
+          return { ok: true as const, taskId: id };
+        },
+        saveRecord: async (id: string, r: Rec) => {
+          calls.save++;
+          if (o.saveThrowsOn?.(r)) throw new Error("save");
+          recs.set(id, structuredClone(r));
+        },
+        updateTaskDescription: async (taskId: string, description: string) => {
+          upd.push({ taskId, description });
+          if (o.updFails === "throw") throw new Error("journey");
+          if (o.updFails) return false;
+          const t0 = board.find((x) => x.id === taskId);
+          if (t0 && !o.mirrorLag) t0.description = description;
+          if (!o.journeyLag) journey.set(taskId, description);
+          return true;
+        },
+        ...(o.noReader
+          ? {}
+          : {
+              readTaskDescription: async (taskId: string, title: string) => {
+                reads.push({ taskId, title });
+                if (o.readFails === "throw") throw new Error("journey read");
+                if (o.readFails) return null;
+                return journey.has(taskId) ? { description: journey.get(taskId) ?? null } : null;
+              },
+            }),
+        timeZone: TZ,
+        ...(o.aiWait === null ? {} : { aiWait: o.aiWait ?? WAIT }),
+      };
+      const withRec = (x: LRow) => ({ ...x, record: recs.get(x.sourceItemId) ?? x.record });
+      const pass = (rs: readonly LRow[], extra: Partial<typeof deps> & { labels?: readonly string[] } = {}) =>
+        LT.runLabelAutoTask(OWN, OWNS, rs.map(withRec), extra.labels ?? SEED, { ...deps, ...extra, detailsRows: (extra.detailsRows ?? []).map(withRec) });
+      return { store, recs, board, calls, upd, deps, pass, withRec, journey, reads };
+    };
+    // A created record from BEFORE the details step existed (the pre-existing tasks, section 5).
+    const oldRec = (pid: string): Rec => ({ proposalId: pid, attempts: 0, done: true, outcome: "created" });
+    const seedApproved = async (store: ReturnType<typeof memStore>, pid: string, title: string, sid: string, taskId: string | null) => {
+      await store.upsert(newP(pid, title, sid));
+      await store.claimApprove(OWNS, pid);
+      await store.finishApprove(pid, taskId);
+    };
+
+    // ── 8b. Block rendering spelling R-1..R-19 + the 4a example ──
+    t("LTD-4a the synthetic example block, byte for byte", blk({ aiNote: "The sender asks you to confirm the order quantity by Friday." }), EXAMPLE);
+    t("LTD-R-1..R-5 Sender line shapes", [DB.detailsSender(FROM), DB.detailsSender({ name: null, address: "pat@example.test" }), DB.detailsSender({ name: "Pat Example", address: null }), DB.detailsSender({ name: null, address: null }), DB.detailsSender(null), DB.detailsSender({ name: "Example, Pat", address: "pat@example.test" })], ["Pat Example <pat@example.test>", "pat@example.test", "Pat Example", "(unknown sender)", "(unknown sender)", "Example, Pat <pat@example.test>"]);
+    {
+      const b6 = blk({ subject: "Line one\r\nLine two\tend\nSender: Forged <x@example.test>" });
+      t("LTD-R-6 CR/LF/tab fold into the Subject line: still 4 lines, one Sender line", [line(b6, "Subject: "), b6.split("\n").length, b6.split("\n").filter((l) => l.startsWith("Sender: ")).length], ["Subject: Line one Line two end Sender: Forged <x@example.test>", 4, 1]);
+    }
+    t("LTD-R-7 reply prefixes are KEPT on the Subject line", line(blk({ subject: "RE: FW: Q4 order" }), "Subject: "), "Subject: RE: FW: Q4 order");
+    {
+      const b8 = blk({ subject: "x".repeat(5000), aiNote: "y".repeat(5000), from: { name: "n".repeat(500), address: "a".repeat(500) }, label: "L".repeat(500) });
+      const sub = line(b8, "Subject: ")!.slice("Subject: ".length);
+      t("LTD-R-8 subject capped at 200 ending '...'; every field at max -> block <= 1000", [sub.length, sub.endsWith("..."), b8.length <= 1000, line(b8, "Sender: ")!.length <= 8 + 100 + 2 + 254 + 1], [200, true, true, true]);
+    }
+    t("LTD-R-9 blank / null subject -> (none)", [line(blk({ subject: "   " }), "Subject: "), line(blk({ subject: null }), "Subject: ")], ["Subject: (none)", "Subject: (none)"]);
+    t("LTD-R-10 emoji, RTL text and a zero-width space are kept as stored", line(blk({ subject: "Order \u{1F4E6} שלום a​b" }), "Subject: "), "Subject: Order \u{1F4E6} שלום a​b");
+    {
+      const b11 = blk({ subject: "From email (Outlook label: X)" });
+      t("LTD-R-11 a marker-looking subject stays on the Subject line; line 1 is the real marker", [b11.split("\n")[0], line(b11, "Subject: "), DB.startsWithEmailDetails("Subject: From email (Outlook label: X)"), DB.startsWithEmailDetails(b11)], ["From email (Outlook label: Action Needed)", "Subject: From email (Outlook label: X)", false, true]);
+    }
+    t("LTD-R-12 / R-13 Received in the owner's zone (incl. the US DST change day)", [DB.detailsReceived("2026-11-30T14:05:00Z", null, TZ), DB.detailsReceived("2026-03-08T07:30:00Z", null, TZ), DB.detailsReceived("2026-03-08T06:30:00Z", null, TZ)], ["Mon, Nov 30, 2026, 9:05 AM (America/New_York)", "Sun, Mar 8, 2026, 3:30 AM (America/New_York)", "Sun, Mar 8, 2026, 1:30 AM (America/New_York)"]);
+    t("LTD-R-14 / R-15 receivedAt null -> item_at; unparseable and null -> (unknown)", [DB.detailsReceived(null, "2026-11-30T14:05:00Z", TZ), DB.detailsReceived("not a date", null, TZ), DB.detailsReceived(null, null, TZ)], ["Mon, Nov 30, 2026, 9:05 AM (America/New_York)", "(unknown)", "(unknown)"]);
+    t("LTD-R-16 blank reason -> no AI note line (not blank, not 'none')", [blk({ aiNote: "  " }).split("\n").length, blk({ aiNote: "  " }).includes("AI note")], [4, false]);
+    {
+      const n17 = line(blk({ aiNote: `${"word ".repeat(150)}\nsecond line\r\nthird` }), "AI note: ")!;
+      t("LTD-R-17 a 900-char multi-line reason -> one line, 300 chars, '...'", [n17.slice("AI note: ".length).length, n17.endsWith("..."), blk({ aiNote: "a\nb" }).split("\n").length], [300, true, 5]);
+    }
+    t("LTD-R-18 the label is the EMAIL's spelling (as matchedAutoTaskLabel returns it)", blk({ label: (await import("../src/features/huddle/lib/correspondence/email-labels")).matchedAutoTaskLabel([" action needed "], ["Action Needed"])! }).split("\n")[0], "From email (Outlook label: action needed)");
+    t("LTD-R-19 (documented limit) a reason that copies quote text is kept, capped", line(blk({ aiNote: "Quote says ZZQUOTESENTINEL" }), "AI note: "), "AI note: Quote says ZZQUOTESENTINEL");
+    t("LTD strip: block alone -> ''; block + blank line + text -> the text; no marker -> unchanged; CRLF blank line too", [DB.stripEmailDetailsBlock(EXAMPLE), DB.stripEmailDetailsBlock(`${EXAMPLE}\n\ncall first`), DB.stripEmailDetailsBlock("call first"), DB.stripEmailDetailsBlock(`${EXAMPLE}\r\n\r\nkeep me`)], ["", "call first", "call first", "keep me"]);
+    t("LTD-AC-B.12 detailsDescription (CHANGED by VERIFY-1 #2, Q-2 always keep): ANY pass -> block + blank line + journey's text byte-for-byte; blank / none -> block", [DB.detailsDescription("B", "parser text"), DB.detailsDescription("B", "  call first\t"), DB.detailsDescription("B", "   "), DB.detailsDescription("B", null)], ["B\n\nparser text", "B\n\n  call first\t", "B", "B"]);
+
+    // ── 3a. The wait predicate, decision table E-1..E-11 (unit) ──
+    const W = (r: Partial<LRow>, w: Partial<typeof WAIT> = {}) => LT.labelWaitsForAi(lr("w", r), { ...WAIT, ...w });
+    t("LTD-E-1 GUARD: no verdict, in plan, AI on, cap left, 5 min old -> WAIT", W({}), true);
+    t("LTD-E-2 61 min old (grace 60) -> act; 59 min -> wait; exactly 60 -> act", [W({ at: ago(61) }), W({ at: ago(59) }), W({ at: ago(60) })], [false, true, false]);
+    t("LTD-E-3 grace 0 -> act at once (today's behaviour)", W({}, { graceMinutes: 0 }), false);
+    t("LTD-E-4 / E-5 AI off -> act; daily cap reached -> act", [W({}, { aiOn: false }), W({}, { capLeft: false })], [false, false]);
+    t("LTD-E-7..E-9 not in the classifier's plan -> act", W({ inPlan: false }), false);
+    t("LTD-E-10 / E-11 item_at null -> act; 2 days in the future -> act; unparseable -> act", [W({ at: null }), W({ at: new Date(NOWMS + 2 * 86400_000).toISOString() }), W({ at: "nope" })], [false, false, false]);
+    t("LTD-AC-A.5 a CURRENT verdict of any status -> act (never wait)", [W({ thread: thr(open()) }), W({ thread: thr({ status: "none", todo: null, proposalId: null }) }), W({ thread: thr({ status: "not_checked", todo: "x", proposalId: null }) })], [false, false, false]);
+    {
+      const s0 = S({ dailyCap: 20 });
+      t("LTD-E-6 / AC-P.3 aiWaitFor: used = cap-1 -> cap left (the per-pass limit is not the cap); used = cap -> none; unread -> none", [AS.aiWaitFor(s0, 19, NOWMS).capLeft, AS.aiWaitFor(s0, 20, NOWMS).capLeft, AS.aiWaitFor(s0, null, NOWMS).capLeft, AS.aiWaitFor(S({ classify: false }), 0, NOWMS).aiOn, AS.aiWaitFor(S({ labelAiWaitMinutes: 15 }), 0, NOWMS).graceMinutes], [true, false, false, false, 15]);
+    }
+
+    // ── 3a inPlan + stale verdicts through the REAL attachThreads (M-2 / M-3) ──
+    {
+      const ownerSent = erow("own1", "conv-own", "2026-11-11T09:00:00Z", { subject: "Note to self", from: { name: "Owen Example", address: MAILBOX }, to: [MAILBOX] });
+      const asm2 = assembleLedgerPlan({ rows: [...rows, ownerSent], proposals: [], bell: [] }, cfg, SINCE);
+      const id = (x: string) => `${MAILBOX}:${x}`;
+      const base = (x: string): Omit<LRow, "thread"> => ({ sourceItemId: id(x), subject: "s", at: "2026-11-11T09:00:00Z", categories: SEED, record: null });
+      const real = AS.attachThreads([base("m1"), base("own1"), base("old")], asm2, S(), new Map());
+      const off = AS.attachThreads([base("m1")], asm2, S({ sources: { email: false, teams: true, meeting: true } }), new Map());
+      t("LTD-AC-A.7(c) GUARD: inPlan = the classifier's own units: in-window thread yes; owner-sent, outside the window, email source OFF -> no", [real.map((r) => r.inPlan), off[0].inPlan, !!off[0].thread], [[true, false, false], false, true]);
+      const u0 = threadUnits(asm2, S()).units.find((u) => u.email?.key.includes("conv-1"))!;
+      const key = `${u0.storeAt.source}\u0000${u0.storeAt.sourceItemId}`;
+      const cur: ActionVerdict = { v: 1, key: u0.itemKey, inputVersion: CLASSIFIER_INPUT_VERSION.email, status: "open", kind: null, category: null, confidence: null, todo: "Stale todo", due: null, quote: null, reason: "r", answeredByReply: false, proposalId: "p-stale", at: "2026-11-11T00:00:00Z" };
+      const staleVer = AS.attachThreads([base("m1")], asm2, S(), new Map([[key, { ...cur, inputVersion: CLASSIFIER_INPUT_VERSION.email - 1 }]]));
+      const staleKey = AS.attachThreads([base("m1")], asm2, S(), new Map([[key, { ...cur, key: `${u0.itemKey}-older-latest` }]]));
+      const current = AS.attachThreads([base("m1")], asm2, S(), new Map([[key, cur]]));
+      t("LTD-E-20 / E-21 / AC-A.10 / AC-A.11 GUARD: an older inputVersion or an older latest-message key reads as NO verdict (waits); the current one is kept", [staleVer[0].thread?.verdict ?? null, staleKey[0].thread?.verdict ?? null, current[0].thread?.verdict?.todo, LT.labelWaitsForAi({ ...staleVer[0], at: ago(5) }, WAIT), LT.labelWaitsForAi({ ...staleKey[0], at: ago(61) }, WAIT)], [null, null, "Stale todo", true, false]);
+    }
+
+    // ── 3b. The pass: wait / act ──
+    {
+      const w = dw();
+      const prior: Rec = { proposalId: null, attempts: 1, done: false, outcome: "create_failed" };
+      w.recs.set("mb:wait2", structuredClone(prior));
+      const r = await w.pass([lr("wait1"), lr("wait2")]);
+      t("LTD-AC-A.1 GUARD: waiting -> createTask 0, upsert 0, saveRecord 0, record byte-identical, kind waiting_for_ai", [w.calls.create, w.store.rows.size, w.calls.save, w.recs.has("mb:wait1"), JSON.stringify(w.recs.get("mb:wait2")) === JSON.stringify(prior), r.waiting, r.kinds], [0, 0, 0, false, true, 2, { "autotask:waiting_for_ai": 2 }]);
+      t("LTD-AC-A.12 the label pass has no model / extract dependency (waiting or acting)", ["model", "extract"].some((k) => Object.keys(w.deps).includes(k)), false);
+      // AC-A.2: the classify pass then stores a CURRENT open verdict backed by proposal P; the next label pass approves P.
+      await w.store.upsert(newP("prop-ai", "Send the Q4 widget order", "mb:wait1"));
+      const r2 = await w.pass([lr("wait1", { thread: thr(open({ proposalId: "prop-ai" })) })]);
+      t("LTD-AC-A.2 GUARD: label -> classify -> label: one task titled P.title, record created on P, no second proposal", [w.calls.create, w.board.at(-1)?.title, w.recs.get("mb:wait1")?.outcome, w.recs.get("mb:wait1")?.proposalId, w.store.rows.size, r2.created], [1, "Send the Q4 widget order", "created", "prop-ai", 1, 1]);
+    }
+    {
+      // AC-A.4: the classifier's call failed for this thread (no verdict stored): wait only while within grace.
+      const recs = records();
+      const store = memStore();
+      const early = await dw({ recs, store, aiWait: { ...WAIT, nowMs: NOWMS } }).pass([lr("a4", { at: ago(30) })]);
+      const late = dw({ recs, store, aiWait: { ...WAIT, nowMs: NOWMS + 31 * 60_000 } });
+      await late.pass([lr("a4", { at: ago(30) })]);
+      t("LTD-AC-A.4 GUARD: no verdict ever -> waits at 30 min, creates with the SUBJECT title once past grace", [early.waiting, late.calls.create, late.board.at(-1)?.title], [1, 1, "Q4 widget order"]);
+    }
+    {
+      // AC-A.5 title rule when acting with a current verdict (E-12..E-19).
+      const one = async (v: V, o: { seed?: (s: ReturnType<typeof memStore>) => Promise<void> } = {}) => {
+        const w = dw();
+        if (o.seed) await o.seed(w.store);
+        const r = await w.pass([lr("a5", { thread: thr(v) })]);
+        return { create: w.calls.create, title: w.board.at(-1)?.title ?? null, outcome: w.recs.get("mb:a5")?.outcome, upd: w.upd.length, note: w.upd[0]?.description.includes("AI note:") ?? null, r };
+      };
+      const e12 = await one(open({ proposalId: "p12" }), { seed: async (s) => void (await s.upsert(newP("p12", "Send the order", "mb:a5"))) });
+      const e13 = await one(open({ todo: null, proposalId: "p13" }), { seed: async (s) => void (await s.upsert(newP("p13", "Can you send the order?", "mb:a5"))) });
+      const e14 = await one(open({ onBoard: true }));
+      const e15 = await one(open({ onBoard: true, suppressedBy: "dismissed" } as Partial<V>));
+      const e16 = await one(open({ proposalId: "p16" }), { seed: async (s) => { await s.upsert(newP("p16", "Send the order", "mb:a5")); await s.decide(OWNS, "p16", "dismissed"); } });
+      const e17 = await one({ status: "none", todo: null, proposalId: null, reason: "Nothing to do here." });
+      const e18 = await one({ status: "not_checked", todo: "Pay invoice", proposalId: null, reason: "r" } as V);
+      t("LTD-E-12 open + P proposed -> approve P, title = the to-do, AI note", [e12.create, e12.title, e12.outcome, e12.note], [1, "Send the order", "created", true]);
+      t("LTD-E-13 open, to-do empty, P titled with the quote -> title = the quote", [e13.create, e13.title], [1, "Can you send the order?"]);
+      t("LTD-E-14 / E-15 / AC-B.14 open + onBoard (incl. dismissed elsewhere) -> no task, on_board, no details write", [e14.create, e14.outcome, e14.upd, e15.create, e15.upd], [0, "on_board", 0, 0, 0]);
+      t("LTD-E-16 / AC-B.14 open, P dismissed -> no task, decided, no details write", [e16.create, e16.outcome, e16.upd], [0, "decided", 0]);
+      t("LTD-E-17 / AC-B.3 none -> subject title, NO AI note line", [e17.create, e17.title, e17.note], [1, "Q4 widget order", false]);
+      t("LTD-E-18 / AC-A.5 GUARD: not_checked with a stored to-do -> the SUBJECT title, never the to-do; no AI note", [e18.create, e18.title, e18.note], [1, "Q4 widget order", false]);
+      const e19 = await one({ status: "not_checked", todo: null, proposalId: null } as V);
+      t("LTD-E-19 not_checked / no_task_record -> subject title", [e19.create, e19.title], [1, "Q4 widget order"]);
+      // VERIFY-1 #1: a re-judge that comes back none / not_checked KEEPS the older judgement's proposalId (pipeline.ts
+      // X-5 keepId); a stale / absent verdict leaves the older proposal referencing the email. Neither may title the task.
+      const OLD = "Old AI to-do from an earlier classifier version";
+      const seedOld = (state?: "dismissed") => async (s: ReturnType<typeof memStore>) => {
+        await s.upsert(newP("pOld", OLD, "mb:a5"));
+        if (state) await s.decide(OWNS, "pOld", state);
+      };
+      const v1none = await one({ status: "none", todo: null, proposalId: "pOld", reason: "r" } as V, { seed: seedOld() });
+      const v1nc = await one({ status: "not_checked", todo: "Pay invoice", proposalId: "pOld", reason: "r" } as V, { seed: seedOld() });
+      t("LTD-V1-1a GUARD: none verdict carrying an older PROPOSED proposal -> the SUBJECT title, never the older to-do", [v1none.create, v1none.title, v1none.outcome], [1, "Q4 widget order", "created"]);
+      t("LTD-V1-1b GUARD: not_checked verdict carrying an older PROPOSED proposal -> the SUBJECT title", [v1nc.create, v1nc.title], [1, "Q4 widget order"]);
+      const v1dec = await one({ status: "none", todo: null, proposalId: "pOld" } as V, { seed: seedOld("dismissed") });
+      t("LTD-V1-1d a none verdict whose older proposal is DECIDED still stops creation (decided rule intact)", [v1dec.create, v1dec.outcome], [0, "decided"]);
+      {
+        // Stale (attachThreads passes null) or absent verdict, past grace: the older proposal still references the email.
+        const w = dw();
+        await seedOld()(w.store);
+        await w.pass([lr("a5", { thread: thr(null), at: ago(61) })]);
+        const w2 = dw();
+        await seedOld()(w2.store);
+        await w2.pass([lr("a5", { at: ago(61) })]);
+        t("LTD-V1-1c GUARD: stale / absent verdict + an older PROPOSED proposal of this email -> the SUBJECT title (AC-A.11)", [w.calls.create, w.board.at(-1)?.title, w2.calls.create, w2.board.at(-1)?.title], [1, "Q4 widget order", 1, "Q4 widget order"]);
+      }
+    }
+    {
+      // AC-A.7 fallbacks (each creates in the FIRST pass with the subject title) + AC-A.8 + AC-A.15.
+      const first = async (r: Partial<LRow>, w0: Partial<typeof WAIT> = {}) => {
+        const w = dw({ aiWait: { ...WAIT, ...w0 } });
+        await w.pass([lr("f", r)]);
+        return [w.calls.create, w.board.at(-1)?.title ?? null];
+      };
+      t("LTD-AC-A.7 (a) AI off (b) cap reached (c) not in plan (d) past grace (e) item_at null (f) future -> each creates at once, subject title", [await first({}, { aiOn: false }), await first({}, { capLeft: false }), await first({ inPlan: false }), await first({ at: ago(61) }), await first({ at: null }), await first({ at: new Date(NOWMS + 172800_000).toISOString() })], Array(6).fill([1, "Q4 widget order"]));
+      const w8 = dw();
+      await w8.pass([lr("s1", { inPlan: false, subject: "Note to self A" }), lr("s2", { inPlan: false, subject: "Note to self B" }), lr("s3", { inPlan: false, subject: "Note to self C" })]);
+      t("LTD-AC-A.8 three owner-sent labelled emails (never in the plan) -> 3 tasks in ONE pass, subject titles", [w8.calls.create, w8.board.map((x) => x.title)], [3, ["Note to self A", "Note to self B", "Note to self C"]]);
+      const w15 = dw();
+      await w15.pass([lr("b1", { at: ago(3 * 1440) }), lr("b2", { at: ago(2 * 1440), subject: "Other synthetic order" })]);
+      t("LTD-AC-A.15 old labelled emails (back-filled labels) -> acted on in the first pass", w15.calls.create, 2);
+    }
+    {
+      const w = dw();
+      const rs = [lr("wt"), ...Array.from({ length: 10 }, (_, i) => lr(`ac${i}`, { at: ago(120), subject: `Synthetic order ${i}` }))];
+      const r = await w.pass(rs);
+      t("LTD-AC-A.13 1 waiting + 10 acting -> 10 created, the waiting one consumes no approval", [w.calls.create, r.waiting, r.deferred, w.recs.has("mb:wt")], [10, 1, 0, false]);
+      const wb = dw({ boardFails: true });
+      const rb = await wb.pass([lr("wb")]);
+      t("LTD-AC-A.14 board read failed -> a waiting email only waits (no board_read_failed charge, no record)", [rb.kinds, wb.recs.has("mb:wb")], [{ "autotask:waiting_for_ai": 1 }, false]);
+    }
+    {
+      // AC-A.9: the setting.
+      const R = (v: unknown) => AX.resolveActionsSettings(v === undefined ? {} : { labelAiWaitMinutes: v }).labelAiWaitMinutes;
+      t("LTD-AC-A.9 GUARD: absent -> 60; 0 -> 0; 2.7 -> 2; -5 -> 0; 5000 -> 1440; '30' / null / NaN -> 60", [R(undefined), R(0), R(2.7), R(-5), R(5000), R("30"), R(null), R(Number.NaN), AX.ACTIONS_SETTINGS_DEFAULT.labelAiWaitMinutes], [60, 0, 2, 0, 1440, 60, 60, 60, 60]);
+      t("LTD-AC-A.9 stale-client guard: a payload lacking the field keeps the stored value; a payload with it wins; nothing stored -> seed", [AX.resolveActionsSettings(AX.keepStoredLabelAiWait({ dailyCap: 9 }, { labelAiWaitMinutes: 0 })).labelAiWaitMinutes, AX.resolveActionsSettings(AX.keepStoredLabelAiWait({ labelAiWaitMinutes: 15 }, { labelAiWaitMinutes: 0 })).labelAiWaitMinutes, AX.resolveActionsSettings(AX.keepStoredLabelAiWait({ dailyCap: 9 }, null)).labelAiWaitMinutes, AX.payloadLacksLabelAiWait({ labelAiWaitMinutes: 0 })], [0, 15, 60, false]);
+      const srv = readFileSync("src/features/huddle/lib/actions/actions.server.ts", "utf8");
+      const save = srv.slice(srv.indexOf("export async function saveActionsSettings("), srv.indexOf("/** Wrong? (AC-C-17)"));
+      t("LTD-AC-A.9 the save applies the guard, with at most one stored-row read", [save.includes("keepStoredLabelAiWait(keepStoredAutoTaskLabels(raw, stored), stored)"), (save.match(/getActionsSettingsRaw\(cfg\.owner\)/g) ?? []).length, save.includes("(payloadLacksAutoTaskLabels(raw) || payloadLacksLabelAiWait(raw)) && !payloadLacksAlertSkipList(raw)")], [true, 2, true]);
+      const view = readFileSync("src/features/huddle/components/ActionsView.tsx", "utf8");
+      const fi = view.indexOf('data-testid="actions-label-ai-wait-field"');
+      t("LTD-AC-A.9 UI: the minutes field sits right after 'Outlook labels that create a task', edits labelAiWaitMinutes (0..1440)", [fi > view.indexOf('data-testid="actions-autotask-labels-field"'), fi < view.indexOf("<p className={head}>Sources</p>"), view.includes("onChange({ ...settings, labelAiWaitMinutes: Math.max(0, Math.min(LABEL_AI_WAIT_MAX, n)) })"), view.includes("defaultValue={settings.labelAiWaitMinutes}")], [true, true, true, true]);
+    }
+
+    // ── 4b. Details on the creating pass ──
+    {
+      const w = dw();
+      const r = await w.pass([lr("b1", { thread: thr(open({ proposalId: "pb1" })) })].map((x) => x), {});
+      // (no P in the store -> label proposal with the to-do title, still one create)
+      const rec = w.recs.get("mb:b1");
+      t("LTD-AC-B.1 GUARD (CHANGED by VERIFY-1 #2, Q-2 always keep): one update_task, block byte-for-byte + blank line + journey's parser text, record created + detailsAttached", [w.calls.create, w.upd.length, w.upd[0]?.taskId, w.upd[0]?.description, rec?.outcome, rec?.done, rec?.detailsAttached, rec?.details, rec?.detailsAttempts, r.detailsAttached], [1, 1, "task-1", `${EXAMPLE}\n\nparser text`, "created", true, true, "attached", 1, 1]);
+    }
+    {
+      // VERIFY-1 #2 (Q-2 always keep): journey's parser text holds the part of a long to-do journey moved OUT of the
+      // title (create-task-core.ts:82-88). The creating pass reads it from JOURNEY and keeps it under the block.
+      const PARSER = "Send Q4 widget order to the vendor by Friday.";
+      const w = dw({ parserText: PARSER });
+      await w.pass([lr("v2a", { thread: thr(open({ todo: "Send Q4 widget order" })) })]);
+      const desc = w.upd[0]?.description ?? "";
+      const k = CT.normalizeTaskTitle;
+      t("LTD-V1-2a GUARD: creating pass writes block + blank line + journey's parser text, read from journey for the created id", [w.upd.length, desc, w.reads.length, w.reads[0]?.taskId], [1, `${blk({ aiNote: open().reason })}\n\n${PARSER}`, 1, "task-1"]);
+      t("LTD-V1-2a rule 2 still matches a repeat long ask against the written description (P5)", CT.matchOpenTitle(k("Send Q4 widget order to the vendor by Friday"), new Set([k("Send Q4 widget order")]), new Map([[k("Send Q4 widget order"), desc]])), k("Send Q4 widget order"));
+    }
+    {
+      // VERIFY-1 #2: journey's text cannot be read on the creating pass -> NOTHING written (never a block that drops
+      // it); the task stays created, one details attempt is spent, and a later pass writes block + parser text.
+      const recs = records();
+      const store = memStore();
+      const board: { id: string; title: string; description?: string | null }[] = [];
+      const journey = new Map<string, string | null>();
+      const w1 = dw({ recs, store, board, journey, readFails: true });
+      const r1 = await w1.pass([lr("v2b", { thread: thr(open()) })]);
+      const rec1 = structuredClone(w1.recs.get("mb:v2b"));
+      const w2 = dw({ recs, store, board, journey });
+      await w2.pass([lr("v2b", { thread: thr(open()) })], { detailsRows: [lr("v2b", { thread: thr(open()) })] });
+      t("LTD-V1-2b GUARD: read fails on the creating pass -> 0 update calls, created/done, details failed 1/5, kind details_read_failed; next pass writes block + parser text", [w1.calls.create, w1.upd.length, rec1?.outcome, rec1?.done, rec1?.details, rec1?.detailsAttempts, r1.kinds["autotask:details_read_failed"], w2.calls.create, w2.upd.length, w2.upd[0]?.description.endsWith("\n\nparser text"), w2.recs.get("mb:v2b")?.detailsAttached], [1, 0, "created", true, "failed", 1, 1, 0, 1, true, true]);
+      const w3 = dw({ readFails: "throw" });
+      await w3.pass([lr("v2c", { thread: thr(open()) })]);
+      t("LTD-V1-2c a THROWING read is the same: 0 update calls, details failed, creation kept", [w3.calls.create, w3.upd.length, w3.recs.get("mb:v2c")?.details, w3.recs.get("mb:v2c")?.outcome], [1, 0, "failed", "created"]);
+      const w4 = dw({ noReader: true });
+      await w4.pass([lr("v2d", { thread: thr(open()) })], { detailsRows: [] });
+      t("LTD-V1-2d no journey reader wired -> the details step does not run (0 update calls), creation unchanged", [w4.calls.create, w4.upd.length, w4.recs.get("mb:v2d")?.outcome, w4.recs.get("mb:v2d")?.details ?? null], [1, 0, "created", null]);
+    }
+    {
+      const w = dw();
+      await w.pass([lr("b3", { thread: thr({ status: "none", todo: null, proposalId: null, reason: "No ask here." }) })]);
+      const d = w.upd[0]?.description ?? "";
+      t("LTD-AC-B.3 GUARD: verdict none -> no AI note; the four other lines are present", [d.includes("AI note"), ["From email (Outlook label: ", "Sender: ", "Subject: ", "Received: "].every((h) => d.split("\n").some((l) => l.startsWith(h)))], [false, true]);
+      const wa = dw();
+      await wa.pass([lr("b3a", { at: ago(120) })]);
+      t("LTD-AC-B.3 no verdict (fallback) -> one write, no AI note line", [wa.upd.length, (wa.upd[0]?.description ?? "AI note").includes("AI note")], [1, false]);
+    }
+    {
+      const w = dw();
+      const row = { ...lr("b4", { thread: thr(open({ quote: "ZZQUOTESENTINEL" } as Partial<V>)) }), bodyText: "ZZBODYSENTINEL", quote: "ZZQUOTESENTINEL" } as LRow;
+      await w.pass([row]);
+      const all = JSON.stringify(w.upd);
+      t("LTD-AC-B.4 GUARD: neither the body nor the quote reaches the block or any update arg", [w.upd.length, all.includes("ZZBODYSENTINEL"), all.includes("ZZQUOTESENTINEL")], [1, false, false]);
+    }
+    {
+      const w = dw({ createTaskId: null });
+      await w.pass([lr("b5", { at: ago(120) })]);
+      const rec = w.recs.get("mb:b5");
+      await w.pass([], { detailsRows: [lr("b5")] });
+      t("LTD-AC-B.5 / E-22 GUARD: taskId null -> 0 update calls, outcome created, terminal no_task_id, never retried", [w.upd.length, rec?.outcome, rec?.details, LT.detailsIsTerminal(rec), w.calls.create], [0, "created", "no_task_id", true, 1]);
+    }
+    for (const mode of [true, "throw"] as const) {
+      const recs = records();
+      const store = memStore();
+      const board: { id: string; title: string; description?: string | null }[] = [];
+      const w1 = dw({ recs, store, board, updFails: mode });
+      await w1.pass([lr("b6", { at: ago(120) })]);
+      const rec = recs.get("mb:b6");
+      const p = [...store.rows.values()][0];
+      const w2 = dw({ recs, store, board });
+      await w2.pass([lr("b6", { at: ago(120) })], { detailsRows: [lr("b6")] });
+      t(`LTD-AC-B.6 / E-23 GUARD: update ${mode === true ? "returns ok:false" : "throws"} -> task kept, proposal approved with its task id, record created/done, 1 details attempt; next pass (restart) retries the details only`, [w1.calls.create + w2.calls.create, p?.state, p?.taskId, rec?.outcome, rec?.done, rec?.detailsAttached ?? false, rec?.detailsAttempts, rec?.details, w2.upd.length, recs.get("mb:b6")?.detailsAttached], [1, "approved", "task-1", "created", true, false, 1, "failed", 1, true]);
+    }
+    {
+      const recs = records();
+      const store = memStore();
+      const board: { id: string; title: string; description?: string | null }[] = [];
+      let updates = 0;
+      for (let i = 0; i < 7; i++) {
+        const w = dw({ recs, store, board, updFails: true });
+        await w.pass([lr("b7", { at: ago(120) })], { detailsRows: [lr("b7")] });
+        updates += w.upd.length;
+      }
+      const rec = recs.get("mb:b7");
+      t("LTD-AC-B.7 GUARD: always failing -> 5 details writes over 7 passes (with restarts), then gave up; creation once", [updates, rec?.detailsAttempts, rec?.detailsGaveUp, rec?.details, rec?.outcome, store.rows.size], [5, 5, true, "gave_up", "created", 1]);
+    }
+    {
+      const w = dw({ saveThrowsOn: (r) => r.details === "attempting" });
+      const r = await w.pass([lr("b8", { at: ago(120) })]);
+      t("LTD-AC-B.8 the details attempt cannot be recorded -> 0 update calls; the record still says created (retryable)", [w.upd.length, w.recs.get("mb:b8")?.outcome, w.recs.get("mb:b8")?.details, r.kinds["autotask:details_record_failed"]], [0, "created", "pending", 1]);
+    }
+
+    // ── Retry / back-fill step (AC-B.9..B.12, B.19, B.20, C.2..C.7) ──
+    const retryWorld = async (o: { taskId?: string | null; inBoard?: boolean; desc?: string | null; rec?: Rec; boardFails?: boolean; categories?: unknown; purged?: boolean; verdict?: V | null; updFails?: boolean; journeyDesc?: string | null; readFails?: boolean | "throw" } = {}) => {
+      const store = memStore();
+      const taskId = o.taskId === undefined ? "T1" : o.taskId;
+      await seedApproved(store, "pr", "Synthetic widget order", "mb:r", taskId);
+      const board = o.inBoard === false ? [] : [{ id: "T1", title: "Synthetic widget order", description: o.desc === undefined ? "" : o.desc }];
+      const recs = records();
+      recs.set("mb:r", o.rec ?? oldRec("pr"));
+      // VERIFY-1 #3: journey (canonical) may differ from the mirror board; by default they agree.
+      const journey = new Map<string, string | null>(o.journeyDesc !== undefined ? [["T1", o.journeyDesc]] : board.map((x) => [x.id, x.description ?? null] as [string, string | null]));
+      const w = dw({ store, recs, board, boardFails: o.boardFails, updFails: o.updFails, journey, readFails: o.readFails });
+      const row = lr("r", { categories: o.categories ?? SEED, purged: o.purged, ...(o.verdict !== undefined ? { thread: thr(o.verdict) } : {}) });
+      const r = await w.pass([], { detailsRows: [row] });
+      return { w, r, rec: recs.get("mb:r"), row, store };
+    };
+    {
+      const a = await retryWorld({ desc: "" });
+      t("LTD-AC-C.2 GUARD: a pre-existing created record, still labelled, T open -> one update (block, no AI note), detailsAttached", [a.w.upd.length, a.w.upd[0]?.taskId, a.w.upd[0]?.description === blk({ receivedAt: "2026-11-30T14:05:00Z" }), a.rec?.detailsAttached, a.rec?.label], [1, "T1", true, true, "Action Needed"]);
+      t("LTD-AC-C.3 GUARD: the back-fill creates nothing: createTask 0, no proposal written, proposal unchanged", [a.w.calls.create, a.store.rows.size, [...a.store.rows.values()][0]?.state, [...a.store.rows.values()][0]?.taskId, [...a.store.rows.values()][0]?.title], [0, 1, "approved", "T1", "Synthetic widget order"]);
+      const b = await retryWorld({ desc: "call first" });
+      t("LTD-AC-B.12 / E-31 GUARD: owner text on the task -> block + blank line + his text byte-for-byte", b.w.upd[0]?.description, `${blk()}\n\ncall first`);
+      // VERIFY-1 #3: the mirror missed the owner's newer edit. The write is based on journey's CURRENT text, never the mirror's.
+      const m = await retryWorld({ desc: "call first", journeyDesc: "call first, then email Pat" });
+      t("LTD-V1-3a GUARD: mirror 'call first', journey 'call first, then email Pat' -> block + journey's text; the read used the task id", [m.w.upd.length, m.w.upd[0]?.description, m.w.reads[0]?.taskId, m.w.reads[0]?.title, m.rec?.detailsAttached], [1, `${blk()}\n\ncall first, then email Pat`, "T1", "Synthetic widget order", true]);
+      const rf = await retryWorld({ desc: "call first", readFails: true });
+      const rt = await retryWorld({ desc: "call first", readFails: "throw" });
+      t("LTD-V1-3b GUARD: journey unreadable this pass -> 0 writes (never the mirror text), kind details_read_failed, one attempt spent, not attached", [rf.w.upd.length, rf.r.kinds["autotask:details_read_failed"], rf.rec?.detailsAttempts, rf.rec?.details, rf.rec?.detailsAttached ?? false, rt.w.upd.length, rt.rec?.details], [0, 1, 1, "failed", false, 0, "failed"]);
+      const jm = await retryWorld({ desc: "call first", journeyDesc: `${blk()}\n\ncall first` });
+      t("LTD-V1-3c journey's text already starts with the block (mirror lags a successful write) -> 0 writes, recorded attached", [jm.w.upd.length, jm.rec?.detailsAttached, jm.r.kinds["autotask:details_already_attached"]], [0, true, 1]);
+      const c = await retryWorld({ inBoard: false });
+      t("LTD-AC-B.9 / AC-C.4 / E-28 / E-29 GUARD: T not in the open read -> 0 writes, terminal not_open", [c.w.upd.length, c.rec?.details, LT.detailsIsTerminal(c.rec), c.r.kinds["autotask:details_not_open"]], [0, "not_open", true, 1]);
+      // ... and it stays skipped even if the task is reopened later (terminal).
+      const reopened = dw({ store: c.store, recs: new Map([["mb:r", c.rec!]]), board: [{ id: "T1", title: "Synthetic widget order", description: "" }] });
+      await reopened.pass([], { detailsRows: [c.row] });
+      t("LTD-AC-B.9 not_open is for good: the task reopened -> still 0 writes", reopened.upd.length, 0);
+      const d = await retryWorld({ boardFails: true });
+      t("LTD-AC-B.9 board read failed -> 0 details writes, nothing charged, record untouched", [d.w.upd.length, JSON.stringify(d.rec) === JSON.stringify(oldRec("pr")), d.r.kinds["autotask:details_board_read_failed"]], [0, true, 1]);
+      const e = await retryWorld({ desc: `${blk()}\n\nolder text` });
+      t("LTD-AC-B.11 / E-32 the description already starts with the marker -> 0 writes, detailsAttached", [e.w.upd.length, e.rec?.detailsAttached, e.rec?.details], [0, true, "attached"]);
+      const f = await retryWorld({ taskId: null });
+      t("LTD-AC-C.5 the proposal has no task id -> 0 writes, terminal no_task_id (never matched by title)", [f.w.upd.length, f.rec?.details], [0, "no_task_id"]);
+      const g = await retryWorld({ purged: true });
+      t("LTD-AC-B.20 / E-35 content purged -> 0 writes, terminal unavailable", [g.w.upd.length, g.rec?.details, g.r.kinds["autotask:details_unavailable"]], [0, "unavailable", 1]);
+      const h = await retryWorld({ categories: [] });
+      t("LTD-SCOPE GUARD (owner 2026-11-30): a pre-existing record whose email no longer carries a configured label -> not touched (0 writes, no record write)", [h.w.upd.length, h.w.calls.save, JSON.stringify(h.rec) === JSON.stringify(oldRec("pr"))], [0, 0, true]);
+      const i = await retryWorld({ categories: [], rec: { ...oldRec("pr"), details: "failed", detailsAttempts: 1, label: "Action Needed" } });
+      t("LTD-AC-B.19 / E-24 GUARD: a record whose creating pass started the details step -> still attached after the label is removed", [i.w.upd.length, i.rec?.detailsAttached, i.w.upd[0]?.description.split("\n")[0]], [1, true, "From email (Outlook label: Action Needed)"]);
+      const j = await retryWorld({ verdict: open() });
+      const k = await retryWorld({ verdict: { status: "none", todo: null, proposalId: null, reason: "No ask." } });
+      t("LTD-AC-C.7 the back-fill AI note comes from the CURRENT open verdict only", [j.w.upd[0]?.description.includes("AI note: The sender asks"), k.w.upd[0]?.description.includes("AI note")], [true, false]);
+      const blocked = await retryWorld({ desc: null });
+      t("LTD-E-30 a BLOCKED task is in the open read (includeBlocked) -> written", blocked.w.upd.length, 1);
+    }
+    {
+      // AC-B.10 / E-25: attached -> 3 more passes, a restart, label removed then re-added, re-ingest -> still 1 write.
+      const recs = records();
+      const store = memStore();
+      const board: { id: string; title: string; description?: string | null }[] = [];
+      let n = 0;
+      for (const cats of [SEED, SEED, [], SEED, SEED]) {
+        const w = dw({ recs, store, board, mirrorLag: true });
+        await w.pass(cats.length ? [lr("b10", { categories: cats, at: ago(120) })] : [], { detailsRows: [lr("b10", { categories: cats })] });
+        n += w.upd.length;
+      }
+      t("LTD-AC-B.10 GUARD: details written once across passes, a restart and a label remove / re-add, with the board not yet showing the write (mirror lag)", [n, recs.get("mb:b10")?.detailsAttached, store.rows.size], [1, true, 1]);
+    }
+    {
+      // AC-B.14: alreadyOnBoard / meta guard -> no details write.
+      const w = dw({ board: [{ id: "t-9", title: "Q4 widget order" }] });
+      await w.pass([lr("b14", { at: ago(120) })]);
+      const wm = dw();
+      await wm.pass([lr("b14m", { at: ago(120) })], { metaGuard: () => ({ owner: "x", ownerName: "X", reason: "synthetic" }) as never });
+      t("LTD-AC-B.14 the task was not created by this pass (already on board, meta guard) -> 0 update calls", [w.recs.get("mb:b14")?.outcome, w.upd.length, wm.recs.get("mb:b14m")?.outcome, wm.upd.length], ["on_board", 0, "meta_guard", 0]);
+    }
+    {
+      // E-26 / E-27: one conversation, two labelled emails -> 1 task, ONE details write describing A.
+      const w = dw();
+      await w.pass([lr("A", { threadId: "c26", subject: "Order A", at: ago(200) }), lr("C", { threadId: "c26", subject: "Reply C", at: ago(100) })]);
+      t("LTD-E-26 one conversation, A and C labelled in one pass -> 1 task, C decided, ONE write describing A", [w.calls.create, w.recs.get("mb:C")?.outcome, w.upd.length, line(w.upd[0]?.description ?? "", "Subject: ")], [1, "decided", 1, "Subject: Order A"]);
+      const w2 = dw({ recs: w.recs, store: w.store, board: w.board });
+      await w2.pass([lr("A", { threadId: "c26" }), lr("C2", { threadId: "c26", subject: "Later reply", at: ago(90) })], { priorConversations: [{ threadId: "c26", proposalId: w.recs.get("mb:A")!.proposalId! }], detailsRows: [lr("A", { threadId: "c26" }), lr("C", { threadId: "c26" })] });
+      t("LTD-E-27 a later labelled reply -> decided, 0 writes", [w2.recs.get("mb:C2")?.outcome, w2.upd.length, w2.calls.create], ["decided", 0, 0]);
+    }
+    {
+      // VERIFY-2 #1 (Q-5 / AC-B.14): the loop-1 scope addition that back-filled `decided` emails is WITHDRAWN. A decided
+      // record's approved proposal may have LINKED the owner's pre-existing task, which no stored field tells apart from
+      // a task the approval created. So a `decided` (or `on_board`) record is never selected, read or written, whatever
+      // its proposal's state. Synthetic: 3 emails -> 1 approved proposal -> 1 open journey task.
+      const decidedRec = (pid: string, o: Partial<Rec> = {}): Rec => ({ proposalId: pid, attempts: 0, done: true, outcome: "decided", ...o });
+      const handWorld = async (o: { state?: "approved" | "dismissed" | "completed" | "delegated"; inBoard?: boolean; recs?: Map<string, Rec>; journeyDesc?: string } = {}) => {
+        const store = memStore();
+        await seedApproved(store, "pH", "Synthetic hand-approved order", "mb:h1", "TH");
+        if (o.state && o.state !== "approved") await store.decide(OWNS, "pH", o.state);
+        const board = o.inBoard === false ? [] : [{ id: "TH", title: "Synthetic hand-approved order", description: o.journeyDesc ?? "owner text" }];
+        const recs = o.recs ?? new Map<string, Rec>([["mb:h1", decidedRec("pH")], ["mb:h2", decidedRec("pH")], ["mb:h3", decidedRec("pH")]]);
+        return { store, board, recs };
+      };
+      const hrows = () => [
+        lr("h1", { subject: "Hand order one", receivedAt: "2026-11-30T14:05:00Z" }),
+        lr("h2", { subject: "Hand order two", receivedAt: "2026-11-30T13:00:00Z" }),
+        lr("h3", { subject: "Hand order three", receivedAt: "2026-11-30T15:00:00Z" }),
+      ];
+      {
+        const h = await handWorld();
+        const before = JSON.stringify([...h.recs.entries()]);
+        const w1 = dw({ store: h.store, recs: h.recs, board: h.board });
+        await w1.pass([], { detailsRows: hrows() });
+        const w2 = dw({ store: h.store, recs: h.recs, board: h.board });
+        await w2.pass([], { detailsRows: hrows() });
+        t("LTD-V2-1a GUARD: 3 decided emails on an APPROVED proposal with an open task -> 0 writes, 0 journey reads, 0 record writes, over two passes", [w1.upd.length + w2.upd.length, w1.reads.length + w2.reads.length, w1.calls.save + w2.calls.save, JSON.stringify([...h.recs.entries()]) === before], [0, 0, 0, true]);
+        t("LTD-V2-1a detailsCandidate: decided (with a proposal, labelled, never started) and on_board are never candidates; created is", [LT.detailsCandidate({ record: decidedRec("pH"), categories: ["Action Needed"] }, SEED), LT.detailsCandidate({ record: { ...decidedRec("pH"), outcome: "on_board" }, categories: ["Action Needed"] }, SEED), LT.detailsCandidate({ record: decidedRec("pH", { details: "failed", detailsAttempts: 1 }), categories: ["Action Needed"] }, SEED), LT.detailsCandidate({ record: oldRec("pH"), categories: ["Action Needed"] }, SEED)], [false, false, false, true]);
+      }
+      {
+        const out: unknown[] = [];
+        for (const state of ["dismissed", "completed", "delegated"] as const) {
+          const h = await handWorld({ state });
+          const w = dw({ store: h.store, recs: h.recs, board: h.board });
+          await w.pass([], { detailsRows: hrows() });
+          out.push([state, w.upd.length, w.reads.length, w.calls.save]);
+        }
+        t("LTD-V2-1b decided email whose proposal is dismissed / completed / delegated -> 0 writes, 0 journey reads, 0 record writes", out, [["dismissed", 0, 0, 0], ["completed", 0, 0, 0], ["delegated", 0, 0, 0]]);
+      }
+      {
+        const ob = await handWorld({ recs: new Map([["mb:h1", { proposalId: "pH", attempts: 0, done: true, outcome: "on_board" } as Rec]]) });
+        const wob = dw({ store: ob.store, recs: ob.recs, board: ob.board });
+        await wob.pass([], { detailsRows: [hrows()[0]] });
+        t("LTD-V2-1c on_board (pre-existing task, Q-5) -> never touched", [wob.upd.length, wob.reads.length, wob.calls.save], [0, 0, 0]);
+      }
+      {
+        // A created record and a decided email on the SAME task: only the creating email's record is acted on.
+        const h = await handWorld({ recs: new Map<string, Rec>([["mb:h3", { ...oldRec("pH"), details: "failed", detailsAttempts: 1, label: "Action Needed" }], ["mb:h2", decidedRec("pH")]]) });
+        const w = dw({ store: h.store, recs: h.recs, board: h.board });
+        await w.pass([], { detailsRows: [hrows()[1], hrows()[2]] });
+        t("LTD-V2-1d created + decided on one task -> 1 write, describing the email that CREATED it; the decided record untouched", [w.upd.length, line(w.upd[0]?.description ?? "", "Subject: "), JSON.stringify(h.recs.get("mb:h2"))], [1, "Subject: Hand order three", JSON.stringify(decidedRec("pH"))]);
+      }
+      {
+        // Verifier P1 (fully automatic, no hand approval): the owner's OWN task "Invoice question" is on the board.
+        // Labelled A and its labelled reply B (same conversation) in ONE pass: A links the owner's task (on_board), B is
+        // recorded `decided` on A's proposal, which is `approved` with taskId OWN-1. The next pass must write nothing.
+        const board = [{ id: "OWN-1", title: "Invoice question", description: "my own notes" }];
+        const w = dw({ board, aiWait: null });
+        const A = lr("p1a", { threadId: "c-p1", subject: "Invoice question", at: ago(200), receivedAt: ago(200) });
+        const B = lr("p1b", { threadId: "c-p1", subject: "Invoice question", at: ago(100), receivedAt: ago(100) });
+        await w.pass([A, B]);
+        const pA = w.recs.get("mb:p1a"), pB = w.recs.get("mb:p1b");
+        const [prop] = pB?.proposalId ? await w.store.getMany(OWNS, [pB.proposalId]) : [];
+        await w.pass([A, B], { detailsRows: [A, B] });
+        t("LTD-V2-P1 GUARD: A on_board + reply B decided on the proposal that LINKED the owner's task -> next pass 0 writes, 0 journey reads; OWN-1 keeps its own text", [pA?.outcome, pB?.outcome, prop?.state, prop?.taskId, w.calls.create, w.upd.length, w.reads.length, w.journey.get("OWN-1")], ["on_board", "decided", "approved", "OWN-1", 0, 0, 0, "my own notes"]);
+      }
+      {
+        // Verifier P1b: same, B arrives in a LATER pass (cross-pass sibling).
+        const board = [{ id: "OWN-1", title: "Invoice question", description: "my own notes" }];
+        const w = dw({ board, aiWait: null });
+        const A = lr("q1a", { threadId: "c-p1b", subject: "Invoice question", at: ago(200), receivedAt: ago(200) });
+        const B = lr("q1b", { threadId: "c-p1b", subject: "Invoice question", at: ago(100), receivedAt: ago(100) });
+        await w.pass([A]);
+        await w.pass([A, B]);
+        await w.pass([A, B], { detailsRows: [A, B] });
+        t("LTD-V2-P1b GUARD: B decided in a later pass on the linked proposal -> 0 writes, 0 journey reads", [w.recs.get("mb:q1a")?.outcome, w.recs.get("mb:q1b")?.outcome, w.upd.length, w.reads.length, w.journey.get("OWN-1")], ["on_board", "decided", 0, 0, "my own notes"]);
+      }
+      {
+        // Verifier P2: hand-approved in Actions while the owner's same-title task OWN-2 was on the board
+        // (engine skip -> finishApprove(pid, "OWN-2")); the labelled email is recorded decided.
+        const store = memStore();
+        await seedApproved(store, "p-hand", "Renew parking permit", "mb:p2h", "OWN-2");
+        const recs = new Map<string, Rec>([["mb:p2h", decidedRec("p-hand")]]);
+        const w = dw({ store, recs, board: [{ id: "OWN-2", title: "Renew parking permit", description: "owner wrote this" }], aiWait: null });
+        const H = lr("p2h", { threadId: "c-p2", subject: "Renew parking permit" });
+        await w.pass([H], { detailsRows: [H] });
+        t("LTD-V2-P2 GUARD: decided email on a hand-approved proposal that LINKED the owner's task -> 0 writes, 0 journey reads, 0 record writes", [w.upd.length, w.reads.length, w.calls.save, w.journey.get("OWN-2")], [0, 0, 0, "owner wrote this"]);
+      }
+    }
+    {
+      // VERIFY-2 #2: ONE block per task, for good. (a) a block ANYWHERE in journey's (or the mirror's) current text stops
+      // the write, not only a block on line 1; (b) once ANY record of a task is attached, no other record ever writes
+      // into that task again, even after the owner removed the block.
+      const B0 = blk();
+      t("LTD-V2-2 containsEmailDetails: top / below an owner line / middle / CRLF -> true; none / a marker line without the closing ) -> false", [DB.containsEmailDetails(`${B0}\n\nx`), DB.containsEmailDetails(`Owner line\n${B0}\n\nx`), DB.containsEmailDetails(`a\n\n${B0}\n\nb`), DB.containsEmailDetails(`Owner\r\n${B0.replace(/\n/g, "\r\n")}`), DB.containsEmailDetails("plain owner text"), DB.containsEmailDetails("From email (Outlook label: half"), DB.containsEmailDetails(null)], [true, true, true, true, false, false, false]);
+      {
+        // (a) journey's text: owner line ABOVE the block; the mirror lags (no block). A retry of the SAME record.
+        const store = memStore();
+        await seedApproved(store, "pA2", "Ship sample kit", "mb:a2", "TA");
+        const recs = new Map<string, Rec>([["mb:a2", { ...oldRec("pA2"), details: "failed", detailsAttempts: 1, label: "Action Needed" }]]);
+        const journey = new Map<string, string | null>([["TA", `Owner line on top\n${B0}\n\nparser text`]]);
+        const w = dw({ store, recs, board: [{ id: "TA", title: "Ship sample kit", description: "parser text" }], journey });
+        await w.pass([], { detailsRows: [lr("a2")] });
+        t("LTD-V2-2a GUARD: journey's text holds the block BELOW an owner line -> 0 writes, recorded attached", [w.upd.length, w.recs.get("mb:a2")?.details, w.recs.get("mb:a2")?.detailsAttached], [0, "attached", true]);
+        const w2 = dw({ store, recs: new Map<string, Rec>([["mb:a2", { ...oldRec("pA2"), details: "failed", detailsAttempts: 1, label: "Action Needed" }]]), board: [{ id: "TA", title: "Ship sample kit", description: `Owner line on top\n${B0}\n\nparser text` }] });
+        await w2.pass([], { detailsRows: [lr("a2")] });
+        t("LTD-V2-2a' the MIRROR's text holds the block below an owner line -> 0 writes, 0 journey reads, recorded attached", [w2.upd.length, w2.reads.length, w2.recs.get("mb:a2")?.details], [0, 0, "attached"]);
+      }
+      // (b) two `created` records on ONE task id: x1 attached, the owner then DELETED the block; x2 never ran its step.
+      const twoOnOne = async () => {
+        const store = memStore();
+        await seedApproved(store, "pX", "Ship sample kit", "mb:x1", "TX");
+        await seedApproved(store, "pY", "Ship sample kit again", "mb:x2", "TX");
+        const recs = new Map<string, Rec>([
+          ["mb:x1", { ...oldRec("pX"), details: "attached", detailsAttached: true, detailsAttempts: 1, label: "Action Needed" }],
+          ["mb:x2", oldRec("pY")],
+        ]);
+        return { store, recs, board: [{ id: "TX", title: "Ship sample kit", description: "parser text" }] };
+      };
+      {
+        const h = await twoOnOne();
+        const w = dw(h);
+        await w.pass([], { detailsRows: [lr("x2")], attachedProposalIds: ["pX"] });
+        const w2 = dw({ ...h });
+        await w2.pass([], { detailsRows: [lr("x2")], attachedProposalIds: ["pX"] });
+        t("LTD-V2-2b GUARD: the task's block was attached by another record and the owner removed it -> 0 writes, 0 journey reads, terminal task_has_block, never later", [w.upd.length + w2.upd.length, w.reads.length, h.recs.get("mb:x2")?.details, LT.detailsIsTerminal(h.recs.get("mb:x2")), w.journey.get("TX")], [0, 0, "task_has_block", true, "parser text"]);
+      }
+      {
+        const h = await twoOnOne();
+        const before = JSON.stringify(h.recs.get("mb:x2"));
+        const w = dw(h);
+        await w.pass([], { detailsRows: [lr("x2")], attachedProposalIds: null });
+        t("LTD-V2-2c GUARD: the attached list could not be read (null) -> 0 writes, 0 journey reads, the record untouched (retried next pass)", [w.upd.length, w.reads.length, JSON.stringify(h.recs.get("mb:x2")) === before], [0, 0, true]);
+      }
+      {
+        // The creating pass: journey hands back the id of a task another record already attached.
+        const store = memStore();
+        await seedApproved(store, "pX", "Ship sample kit", "mb:x1", "TX");
+        const w = dw({ store, board: [{ id: "TX", title: "Ship sample kit", description: "parser text" }], createTaskId: "TX", aiWait: null });
+        const r = await w.pass([lr("n1", { subject: "Another synthetic order" })], { attachedProposalIds: ["pX"] });
+        t("LTD-V2-2d GUARD: creating pass, the new task id is already attached by another record -> created, 0 writes, terminal task_has_block", [r.created, w.upd.length, w.recs.get("mb:n1")?.outcome, w.recs.get("mb:n1")?.details], [1, 0, "created", "task_has_block"]);
+      }
+      {
+        // Verifier P3 / P4 end to end: A created + attached; the owner writes ABOVE the block (P3) / DELETES it (P4);
+        // a labelled reply B arrives; then a details pass over both. Never a second write.
+        for (const mode of ["above", "deleted"] as const) {
+          const w = dw({ aiWait: null });
+          const A = lr(`p3a-${mode}`, { threadId: `c-p3-${mode}`, subject: "Ship sample kit", at: ago(200), receivedAt: ago(200) });
+          const B = lr(`p3b-${mode}`, { threadId: `c-p3-${mode}`, subject: "Ship sample kit", at: ago(100), receivedAt: ago(100) });
+          await w.pass([A]);
+          const tid = w.upd[0]?.taskId ?? "";
+          const cur = w.journey.get(tid) ?? "";
+          const edited = mode === "above" ? `Owner line on top\n${cur}` : "parser text";
+          w.journey.set(tid, edited);
+          const bt = w.board.find((x) => x.id === tid);
+          if (bt) bt.description = edited;
+          await w.pass([A, B]);
+          await w.pass([A, B], { detailsRows: [A, B], attachedProposalIds: [w.recs.get(`mb:p3a-${mode}`)?.proposalId ?? ""] });
+          const fin = w.journey.get(tid) ?? "";
+          t(`LTD-V2-P${mode === "above" ? 3 : 4} GUARD: owner ${mode === "above" ? "wrote above" : "deleted"} the block, labelled reply B -> 1 write in total, ${mode === "above" ? "1 marker line" : "the block stays deleted"}`, [w.upd.length, fin.split("\n").filter((l) => l.startsWith("From email (Outlook label: ")).length], [1, mode === "above" ? 1 : 0]);
+        }
+      }
+    }
+    {
+      // AC-B.17 / AC-C.6 / AC-P.2: 13 back-fills share the per-pass cap and the ONE board read; the rest next pass.
+      const store = memStore();
+      const recs = records();
+      const board: { id: string; title: string; description?: string | null }[] = [];
+      const drows: LRow[] = [];
+      for (let i = 0; i < 13; i++) {
+        await seedApproved(store, `pc${i}`, `Synthetic order ${i}`, `mb:c${i}`, `TC${i}`);
+        board.push({ id: `TC${i}`, title: `Synthetic order ${i}`, description: "parser text" });
+        recs.set(`mb:c${i}`, oldRec(`pc${i}`));
+        drows.push(lr(`c${i}`));
+      }
+      const w1 = dw({ store, recs, board });
+      const r1 = await w1.pass([lr("new1", { at: ago(120), subject: "Brand new order" })], { detailsRows: drows });
+      const w2 = dw({ store, recs, board });
+      await w2.pass([], { detailsRows: drows });
+      const w3 = dw({ store, recs, board });
+      await w3.pass([], { detailsRows: drows });
+      const ids = [...w1.upd, ...w2.upd].map((u) => u.taskId);
+      t("LTD-AC-C.6 / AC-B.17 GUARD: 1 create + 13 back-fills -> 10 writes in pass 1 (shared cap), the rest in pass 2, no double write", [w1.calls.create, w1.upd.length, w2.upd.length, w3.upd.length, new Set(ids).size, ids.length, r1.kinds["autotask:details_deferred"]], [1, 10, 4, 0, 14, 14, 4]);
+      t("LTD-AC-P.2 GUARD: ONE board read per pass, creation and details sharing it", [w1.calls.board, w2.calls.board], [1, 1]);
+      t("LTD-AC-C.2 the back-fill keeps journey's existing text below the block", w2.upd.at(-1)?.description.endsWith("\n\nparser text"), true);
+      const wd = dw({ store: memStore(), recs: new Map([["mb:c0", oldRec("pc0")]]), board });
+      await seedApproved(wd.store, "pc0", "Synthetic order 0", "mb:c0", "TC0");
+      const rd = await wd.pass([], { detailsRows: [lr("c0")], nowMs: () => 200, deadlineMs: 100 });
+      t("LTD-AC-B.17 past the deadline -> no details write starts; deferred, nothing charged", [wd.upd.length, wd.recs.get("mb:c0")?.detailsAttempts ?? 0, rd.kinds["autotask:details_deferred"]], [0, 0, 1]);
+    }
+    {
+      // AC-B.13: the block never widens what the duplicate screen swallows.
+      const k = CT.normalizeTaskTitle;
+      const titles = new Set([k("Reply to vendor")]);
+      const blockDesc = blk({ from: { name: "Sam Widget", address: "sam@example.test" }, subject: "Reply to vendor about invoice", aiNote: "Reply to vendor Sam about the invoice." });
+      const withBlock = new Map([[k("Reply to vendor"), blockDesc]]);
+      const empty = new Map([[k("Reply to vendor"), ""]]);
+      const decide = (title: string, d: Map<string, string>) => CT.matchOpenTitle(k(title), titles, d);
+      t("LTD-AC-B.13 GUARD: a details block in the description decides exactly like an empty one", [decide("Reply to vendor Sam", withBlock), decide("Reply to vendor about invoice", withBlock), decide("Reply to vendor Sam", empty), decide("Reply to vendor", withBlock)], [null, null, null, k("Reply to vendor")]);
+      t("LTD-AC-B.13 text after the block's blank line is read as today", decide("Reply to vendor invoice", new Map([[k("Reply to vendor"), `${blockDesc}\n\nAsk about the invoice total`]])), k("Reply to vendor"));
+      // VERIFY-1 #4 (report P4): the block is removed WHEREVER it sits; every word of the owner's is kept for rule 2.
+      const OWNER = "Ask about the invoice total";
+      const top0 = `${blockDesc}\n${OWNER}`; // no blank line after the block
+      const above = `${OWNER}\n\n${blockDesc}`; // owner text ABOVE the block
+      const middle = `Call first\n\n${blockDesc}\n\n${OWNER}`;
+      const noNote = `${blk({ from: { name: "Sam Widget", address: "sam@example.test" }, subject: "Reply to vendor about invoice" })}\n${OWNER}`;
+      t("LTD-V1-4a GUARD strip: block at the top with NO blank line, ABOVE-owner, MIDDLE, no-AI-note block -> only the owner's text remains", [DB.stripEmailDetailsBlock(top0), DB.stripEmailDetailsBlock(above), DB.stripEmailDetailsBlock(middle), DB.stripEmailDetailsBlock(noNote)], [OWNER, OWNER, `Call first\n\n${OWNER}`, OWNER]);
+      t("LTD-V1-4b strip keeps owner text: a lone marker-looking owner line (no Sender/Subject/Received under it) stays; no block -> byte-for-byte; CRLF block mid-text removed", [DB.stripEmailDetailsBlock("From email (Outlook label: X)\nmy note"), DB.stripEmailDetailsBlock("  call first\t"), DB.stripEmailDetailsBlock(`note\r\n${blockDesc.replace(/\n/g, "\r\n")}\r\nmore`)], ["From email (Outlook label: X)\nmy note", "  call first\t", "note\nmore"]);
+      t("LTD-V1-4c GUARD rule 2: owner text ABOVE the block -> block words never swallow a different task (P4c), the owner's words still do", [decide("Reply to vendor Sam Widget invoice", new Map([[k("Reply to vendor"), above]])), decide("Reply to vendor Sam Widget invoice", new Map([[k("Reply to vendor"), OWNER]])), decide("Reply to vendor invoice", new Map([[k("Reply to vendor"), above]]))], [null, null, k("Reply to vendor")]);
+      t("LTD-V1-4d GUARD rule 2: owner text directly under the block (no blank line) and in the MIDDLE case is read", [decide("Reply to vendor invoice", new Map([[k("Reply to vendor"), top0]])), decide("Reply to vendor invoice total", new Map([[k("Reply to vendor"), middle]])), decide("Reply to vendor Sam", new Map([[k("Reply to vendor"), middle]]))], [k("Reply to vendor"), k("Reply to vendor"), null]);
+    }
+
+    // ── AC-B.2 / B.15 / B.16 / D.3: the one write, its args, its callers (source contract) ──
+    {
+      const ps = readFileSync("src/features/huddle/lib/proposals/proposals.server.ts", "utf8");
+      const writer = ps.slice(ps.indexOf("export function taskDescriptionWriterFor("));
+      const approveDeps = ps.slice(ps.indexOf("export function approveDepsFor("), ps.indexOf("/** AC-actions-label-task-details section 4 (AC-B.1"));
+      const act = ps.slice(ps.indexOf("export async function actOnProposal("), ps.indexOf("export function approveDepsFor("));
+      const eng = readFileSync("src/features/huddle/lib/proposals/engine.ts", "utf8");
+      const noComments = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+      const lt = noComments(readFileSync("src/features/huddle/lib/actions/label-autotask.ts", "utf8"));
+      const db = readFileSync("src/features/huddle/lib/actions/email-details-block.ts", "utf8");
+      t("LTD-AC-B.1 / AC-B.2 GUARD: the writer sends update_task with EXACTLY {task_id, description}", [writer.includes('toolName: "update_task"'), writer.includes("args: { task_id: taskId, description },"), /status|title|tags|assigned_agent|due_date|priority/.test(writer.slice(writer.indexOf("args:"), writer.indexOf("caller:")))], [true, true, false]);
+      t("LTD-AC-B.15 GUARD: manual approve unchanged -- approveDepsFor / actOnProposal / approveProposal make no update_task call", [/update_task|taskDescriptionWriterFor|updateTaskDescription/.test(approveDeps), /taskDescriptionWriterFor|updateTaskDescription/.test(act), /update_task|updateTaskDescription/.test(eng)], [false, false, false]);
+      t("LTD-AC-B.16 the pure pass reaches journey only through the injected writer (no invokeJourneyTool, no SQL, no other tool)", [/invokeJourneyTool|quick_create_task|update_task|getSharedPool|INSERT|UPDATE /.test(lt), /import /.test(db)], [false, false]);
+      t("LTD-AC-D.3 the writer never returns or logs journey's error / output", [/r\.error|r\.output|console\./.test(writer.slice(0, writer.indexOf("\n}\n")))], [false]);
+      // VERIFY-1 #2 / #3: the journey reader (read-only get_tasks title search, never the mirror), kept out of the manual path.
+      const reader = ps.slice(ps.indexOf("export function taskDescriptionReaderFor("));
+      const readerBody = reader.slice(0, reader.indexOf("\n}\n"));
+      t("LTD-V1-2 reader: journey get_tasks with args {query} only, no mirror / SQL read, never logs, not in approveDepsFor / actOnProposal", [readerBody.includes('toolName: "get_tasks"'), readerBody.includes("args: { query: query.slice(0, 160) },"), /getTasksForUser|getSharedPool|journey_tasks|console\./.test(readerBody), /taskDescriptionReaderFor|get_tasks/.test(approveDeps), /taskDescriptionReaderFor|readTaskDescription/.test(act)], [true, true, false, false, false]);
+      const PS = await import("../src/features/huddle/lib/proposals/proposals.server");
+      const out = JSON.stringify({ tasks: [{ id: "T1", description: "journey text" }, { id: "T2", description: null }, { id: "T3" }], count: 3 });
+      t("LTD-V1-2 taskDescriptionFromGetTasks: found -> its text; found with none -> null description; absent id / bad JSON / no tasks -> null (unreadable)", [PS.taskDescriptionFromGetTasks(out, "T1"), PS.taskDescriptionFromGetTasks(out, "T2"), PS.taskDescriptionFromGetTasks(out, "T3"), PS.taskDescriptionFromGetTasks(out, "T9"), PS.taskDescriptionFromGetTasks("not json", "T1"), PS.taskDescriptionFromGetTasks("null", "T1"), PS.taskDescriptionFromGetTasks("{}", "T1")], [{ description: "journey text" }, { description: null }, { description: null }, null, null, null, null]);
+      t("LTD-AC-D.4 no console line in the label modules", [/console\./.test(lt), /console\./.test(db)], [false, false]);
+      const srv = readFileSync("src/features/huddle/lib/actions/actions.server.ts", "utf8");
+      const hb = srv.slice(srv.indexOf("export function runActionsClassify("), srv.indexOf("export async function classifyDepsFor("));
+      t("LTD-AC-P.3 one usedTodayFor read per heartbeat, shared by the label pass and the classify pass", [(hb.match(/usedTodayFor\(/g) ?? []).length, hb.includes("{ usedToday: usedRead && \"used\" in usedRead ? usedRead.used : null }"), hb.indexOf("runLabelAutoTaskPass(") < hb.indexOf("runClassify(")], [1, true, true]);
+      const pass = srv.slice(srv.indexOf("export async function runLabelAutoTaskPass("), srv.indexOf("// ── AC8 (verifier"));
+      t("LTD-AC-B.17 / B.19 the heartbeat binding (CHANGED by VERIFY-1 #6: the details query is isolated; by VERIFY-2 #3: the configured labels are handed to the query): details rows by RECORD (loadDetailsRows), same lock, the writer and the zone handed in", [pass.includes("attachThreads(await (overrides.loadDetailsRows ?? loadDetailsRows)(owners, s.autoTaskLabels), assembled, s, verdicts)"), pass.indexOf("loadDetailsRows") > pass.indexOf("withLabelAutoTaskLock("), pass.includes("updateTaskDescription: taskDescriptionWriterFor({ entra_email: cfg.owner })"), pass.includes("timeZone: s.timeZone")], [true, true, true, true]);
+      const ld = srv.slice(srv.indexOf("export async function loadDetailsRows("), srv.indexOf("/** Verifier V-2: EVERY email ledger row"));
+      {
+        const pass = srv.slice(srv.indexOf("export async function runLabelAutoTaskPass("), srv.indexOf("// ── AC8 (verifier VERIFY-report-saves-verdicts-1)"));
+        t("LTD-V2-2e the heartbeat pass reads the attached proposals, hands them to the pure pass, and passes null when the read fails", [/let attachedProposalIds: string\[\] \| null = null;/.test(pass), /attachedProposalIds = await \(overrides\.loadAttachedDetailsProposals \?\? loadAttachedDetailsProposals\)\(owners\)/.test(pass), /\n\s+attachedProposalIds,\n/.test(pass)], [true, true, true]);
+      }
+      {
+        // VERIFY-2 #3: the SQL label keys are a superset of matchedAutoTaskLabel: whenever the pure matcher matches a
+        // category, the whitespace-free keys of both are equal.
+        const sp = new RegExp(`${LT.DETAILS_LABEL_SPACE_CLASS}+`, "g");
+        const cats = ["Action Needed", " action\u00a0NEEDED ", "Action\u2003\u2003Needed", "ACTION\tNEEDED\n", "Action  Needed\ufeff", "ActionNeeded", "Follow up"];
+        const keys = LT.detailsLabelKeys(["Action Needed", "  ", "action needed"]);
+        const LB = await import("../src/features/huddle/lib/correspondence/email-labels");
+        const agree = cats.every((c) => !LB.matchedAutoTaskLabel([c], ["Action Needed"]) || keys.includes(LB.labelKey(c).replace(sp, "")));
+        t("LTD-V2-3 detailsLabelKeys: de-duplicated whitespace-free keys, blanks dropped; every category the pure matcher accepts has its key in the list; /\\s/ and the shared class agree on every whitespace code point", [keys, agree, Array.from({ length: 0x3001 }, (_, i) => String.fromCharCode(i)).concat(["\ufeff"]).every((ch) => /\s/.test(ch) === new RegExp(`^${LT.DETAILS_LABEL_SPACE_CLASS}$`).test(ch))], [["actionneeded"], true, true]);
+        t("LTD-V2-3 loadDetailsRows SQL: done, not gave up, under the attempt cap, and (step started OR a stored category matches a configured label key)", [ld.includes("result_ids->'autotask'->>'done' = 'true'"), ld.includes("detailsGaveUp"), ld.includes("::numeric < ${DETAILS_MAX_ATTEMPTS}"), ld.includes("result_ids->'autotask'->>'details' IN ('pending', 'attempting', 'failed')"), ld.includes("= ANY($2::text[])"), ld.includes("detailsLabelKeys(labels)"), /loadDetailsRows\)\(owners, s\.autoTaskLabels\)/.test(srv)], [true, true, true, true, true, true, true]);
+      }
+      t("LTD-V2-1e loadDetailsRows selects ONLY `created` records (never decided / on_board)", [/'decided'/.test(ld), /on_board/.test(ld), ld.includes("result_ids->'autotask'->>'outcome' = 'created'")], [false, false, true]);
+      t("LTD-AC-B.19 / B.20 loadDetailsRows selects by record (no categories filter) and keeps purged rows", [ld.includes("result_ids->'autotask'->>'outcome' = 'created'"), /jsonb_array_length\(content->'categories'\)/.test(ld), ld.includes("(content IS NULL OR content_purged_at IS NOT NULL) AS purged")], [true, false, true]);
+    }
+
+    // ── AC-D.1 / D.2: everything a pass would log carries counts and kind codes only ──
+    {
+      const captured: string[] = [];
+      const orig = { log: console.log, error: console.error, warn: console.warn };
+      console.log = (...a: unknown[]) => void captured.push(a.map(String).join(" "));
+      console.error = console.log;
+      console.warn = console.log;
+      const zz = { subject: "ZZSUBJ", from: { name: "ZZNAME", address: "zzaddr@example.test" }, categories: ["ZZLABEL"] };
+      let res: unknown[] = [];
+      try {
+        const w = dw();
+        const r1 = await w.pass([lr("d1", { ...zz, at: ago(120), thread: thr(open({ reason: "ZZREASON" })) }), lr("d2", { ...zz, subject: "ZZSUBJ wait" })], { labels: ["ZZLABEL"] });
+        const wf = dw({ updFails: true });
+        const r2 = await wf.pass([lr("d3", { ...zz, at: ago(120) })], { labels: ["ZZLABEL"] });
+        res = [r1, r2];
+      } finally {
+        Object.assign(console, orig);
+      }
+      const blob = JSON.stringify(res) + captured.join("\n");
+      t("LTD-AC-D.1 / D.2 GUARD: the pass results and anything logged hold none of the subject / name / address / label / reason", ["ZZSUBJ", "ZZNAME", "zzaddr@example.test", "ZZLABEL", "ZZREASON"].map((x) => blob.includes(x)), [false, false, false, false, false]);
+      t("LTD-AC-D.1 the result is counts + kind codes (waiting / details_* present)", [(res[0] as { waiting: number }).waiting, (res[0] as { detailsAttached: number }).detailsAttached, Object.keys((res[1] as { kinds: object }).kinds)], [1, 1, ["autotask:details_failed"]]);
+    }
+
+    // ── AC-R.2: old records read safely; new ones round-trip ──
+    {
+      const old = LT.readAutoTaskRecord({ proposalId: "p", attempts: 0, done: true, outcome: "created" });
+      const full = { proposalId: "p", attempts: 1, done: true, outcome: "created", details: "gave_up", detailsAttached: false, detailsAttempts: 5, detailsGaveUp: true, label: "Action Needed" };
+      t("LTD-AC-R.2 an OLD record -> no details fields, 0 details attempts, not terminal for details; a new record round-trips", [old, LT.detailsIsTerminal(old), old?.detailsAttempts ?? 0, LT.readAutoTaskRecord(full), LT.readAutoTaskRecord({ ...full, details: "bogus" })?.details ?? null], [{ proposalId: "p", attempts: 0, done: true, outcome: "created" }, false, 0, { proposalId: "p", attempts: 1, done: true, outcome: "created", details: "gave_up", detailsAttempts: 5, detailsGaveUp: true, label: "Action Needed" }, null]);
+    }
+  }
+  t("LAT readAutoTaskRecord malformed -> null / safe defaults",[LT.readAutoTaskRecord(null), LT.readAutoTaskRecord([1]), LT.readAutoTaskRecord({ attempts: -3, done: "yes" })], [null, null, { proposalId: null, attempts: 0, done: false, outcome: "create_failed" }]);
   t("LAT-AC-3.25 wouldAutoTaskCount: labelled and not done", LT.wouldAutoTaskCount([{ categories: ["Action Needed"], record: null }, { categories: ["action needed"], record: { proposalId: "p", attempts: 0, done: true, outcome: "created" } }, { categories: [], record: null }], SEED), 1);
 }
 

@@ -688,7 +688,33 @@ try {
       const seen = new Promise<void>((r) => (firstSeen = r));
       let openGate!: () => void;
       const gate = new Promise<void>((r) => (openGate = r));
+      // VERIFY-1 #5: the real heartbeat pass below must NEVER reach journey. A sentinel journey proxy is configured (as in
+      // an environment with JOURNEY_PROXY_URL / TOKEN set) and every fetch to it is counted and refused; the details
+      // writer and reader are stubbed in f3Deps, so the count must stay 0. Synthetic, non-routable host.
+      const SENTINEL = "https://journey-sentinel.invalid";
+      const envBefore = { url: process.env.JOURNEY_PROXY_URL, token: process.env.JOURNEY_PROXY_TOKEN };
+      process.env.JOURNEY_PROXY_URL = SENTINEL;
+      process.env.JOURNEY_PROXY_TOKEN = "synthetic-token";
+      const realFetch = globalThis.fetch;
+      let journeyFetches = 0;
+      globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+        const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (u.startsWith(SENTINEL)) {
+          journeyFetches++;
+          return new Response("refused by test", { status: 503 });
+        }
+        return realFetch(input, init);
+      }) as typeof fetch;
+      const f3Details = { updates: 0, reads: 0 };
       const f3Deps = {
+        updateTaskDescription: async () => {
+          f3Details.updates++;
+          return true;
+        },
+        readTaskDescription: async () => {
+          f3Details.reads++;
+          return { description: null };
+        },
         openTasks: async () => [] as { id: string; title: string }[],
         createTask: async () => {
           f3Creates++;
@@ -722,6 +748,47 @@ try {
       const r3 = await pass();
       t("LAT-PG-F3b (real SQL): a later pass after both creates nothing more", [f3Creates, r3?.created ?? 0], [1, 0]);
 
+      // LAT-PG-V2-1 (VERIFY-2 #1, the loop-1 `decided` scope addition withdrawn): loadDetailsRows on the REAL ledger
+      // never selects a `decided` or `on_board` record, labelled or not, started or not.
+      {
+        await L.observe(O, [em("lat-d1", ["Action Needed"]), em("lat-d2", []), em("lat-d3", ["Action Needed"]), em("lat-d4", []), em("lat-d5", ["Action Needed"])]);
+        const setRec = (id: string, rec: unknown) => pool.query(`UPDATE chat.correspondence_ledger SET result_ids = COALESCE(result_ids, '{}'::jsonb) || jsonb_build_object('autotask', $2::jsonb) WHERE source_item_id = $1`, [id, JSON.stringify(rec)]);
+        await setRec("lat-d1", { proposalId: "lat-pd", attempts: 0, done: true, outcome: "decided" });
+        await setRec("lat-d2", { proposalId: "lat-pd", attempts: 0, done: true, outcome: "decided" });
+        await setRec("lat-d3", { proposalId: "lat-pd", attempts: 0, done: true, outcome: "on_board" });
+        await setRec("lat-d4", { proposalId: "lat-pd", attempts: 0, done: true, outcome: "decided", details: "failed", detailsAttempts: 1 });
+        await setRec("lat-d5", { proposalId: null, attempts: 0, done: true, outcome: "decided" });
+        const dl = (await A.loadDetailsRows([O])).map((r) => r.sourceItemId).filter((x) => x.startsWith("lat-d")).sort();
+        t("LAT-PG-V2-1 GUARD (real SQL): decided (labelled, unlabelled, started, no proposal) and on_board -> none selected", dl, []);
+        // LAT-PG-V2-2 (VERIFY-2 #2): the attached-proposals read on the REAL ledger -> exactly the attached records' proposals.
+        await setRec("lat-d1", { proposalId: "lat-pa", attempts: 0, done: true, outcome: "created", details: "attached", detailsAttached: true });
+        await setRec("lat-d2", { proposalId: "lat-pb", attempts: 0, done: true, outcome: "created", details: "failed", detailsAttempts: 1 });
+        const ap = (await A.loadAttachedDetailsProposals([O])).filter((x) => x.startsWith("lat-p")).sort();
+        t("LAT-PG-V2-2 (real SQL): loadAttachedDetailsProposals returns the attached record's proposal only", ap, ["lat-pa"]);
+        // LAT-PG-V2-3 (VERIFY-2 #3): 205 OLDER rows the pass will never act on (created, unstarted, label removed / another
+        // label / purged; at the attempt cap; gave up) no longer fill the oldest-200 window ahead of NEWER qualifying rows.
+        {
+          const stale = Array.from({ length: 201 }, (_, i) => em(`lat-dst-${String(i).padStart(3, "0")}`, i % 2 ? [] : ["FYI"]));
+          await L.observe(O, [...stale, em("lat-dpg", ["Action Needed"]), em("lat-dcap", ["Action Needed"]), em("lat-dgu", ["Action Needed"]), em("lat-dnd", ["Action Needed"]), em("lat-dq1", [" action\u00a0NEEDED "]), em("lat-dq2", [])]);
+          const created = JSON.stringify({ proposalId: "lat-pq", attempts: 0, done: true, outcome: "created" });
+          await pool.query(`UPDATE chat.correspondence_ledger SET item_at = '2020-01-01T00:00:00Z', result_ids = COALESCE(result_ids, '{}'::jsonb) || jsonb_build_object('autotask', $1::jsonb) WHERE source_item_id LIKE 'lat-dst-%' OR source_item_id IN ('lat-dpg', 'lat-dcap', 'lat-dgu', 'lat-dnd')`, [created]);
+          await pool.query(`UPDATE chat.correspondence_ledger SET content = NULL, content_purged_at = now() WHERE source_item_id = 'lat-dpg'`);
+          await setRec("lat-dcap", { proposalId: "lat-pq", attempts: 0, done: true, outcome: "created", details: "failed", detailsAttempts: 5 });
+          await setRec("lat-dgu", { proposalId: "lat-pq", attempts: 0, done: true, outcome: "created", details: "failed", detailsAttempts: 1, detailsGaveUp: true });
+          await setRec("lat-dnd", { proposalId: "lat-pq", attempts: 0, done: false, outcome: "created" });
+          await pool.query(`UPDATE chat.correspondence_ledger SET item_at = '2026-11-29T00:00:00Z' WHERE source_item_id IN ('lat-dq1', 'lat-dq2')`);
+          await setRec("lat-dq1", { proposalId: "lat-pq", attempts: 0, done: true, outcome: "created" });
+          await setRec("lat-dq2", { proposalId: "lat-pq", attempts: 0, done: true, outcome: "created", details: "failed", detailsAttempts: 1, label: "Action Needed" });
+          const got = (await A.loadDetailsRows([O], ["Action Needed"])).map((r) => r.sourceItemId).filter((x) => /^lat-d(st|q|pg|cap|gu|nd)/.test(x)).sort();
+          t("LAT-PG-V2-3 GUARD (real SQL): 205 older never-actionable rows do not block the newer qualifying ones (label NBSP / case variant, step already started)", got, ["lat-dq1", "lat-dq2"]);
+          const rows = await A.loadDetailsRows([O], ["Action Needed"]);
+          t("LAT-PG-V2-3 every selected row is one the pure pass acts on (detailsCandidate true)", rows.filter((r) => r.sourceItemId.startsWith("lat-d")).every((r) => LT.detailsCandidate(r, ["Action Needed"])), true);
+          t("LAT-PG-V2-3 no configured labels -> only rows whose step already started", (await A.loadDetailsRows([O], [])).map((r) => r.sourceItemId).filter((x) => /^lat-d(st|q|pg|cap|gu|nd)/.test(x)), ["lat-dq2"]);
+        }
+        // Close these rows for BOTH steps so the passes below neither create for them nor back-fill them.
+        await pool.query(`UPDATE chat.correspondence_ledger SET result_ids = result_ids || '{"autotask":{"proposalId":null,"attempts":0,"done":true,"outcome":"decided"}}'::jsonb WHERE source_item_id LIKE 'lat-d%'`);
+      }
+
       // LAT-PG-F3L: the lock query FAILS -> the pass creates nothing (never create without the lock).
       await L.observe(O, [conv("lat-f3c", "lat-conv-f3c", "Test-label badge printing")]);
       const before = f3Creates;
@@ -751,6 +818,28 @@ try {
       const freeRes = await A.runLabelAutoTaskPass(cfgL, sL, await asmL(), new Map(), [O], Date.now(), { deps: f3Deps });
       const leaked = (await pool.query(`SELECT count(*)::int n FROM pg_locks WHERE locktype = 'advisory' AND granted`)).rows[0]?.n;
       t("LAT-PG-F3H (real SQL): lock held by another session -> null, 0 creates; released -> the pass creates 1; no advisory lock left held", [parsed !== null, heldRes, whileHeld, freeRes?.created, f3Creates - before, leaked], [true, null, 0, 1, 1, 0]);
+      // LAT-PG-F3D (VERIFY-1 #6): the details-row query FAILS -> creation still happens; the failure is a counted kind.
+      await L.observe(O, [conv("lat-f3d", "lat-conv-f3d", "Test-label catering headcount")]);
+      const beforeD = f3Creates;
+      let dRes: Awaited<ReturnType<typeof A.runLabelAutoTaskPass>> | "threw" = null;
+      try {
+        dRes = await A.runLabelAutoTaskPass(cfgL, sL, await asmL(), new Map(), [O], Date.now(), {
+          deps: f3Deps,
+          loadDetailsRows: async () => {
+            throw new Error("synthetic details query failure");
+          },
+        });
+      } catch {
+        dRes = "threw";
+      }
+      const dOk = dRes && dRes !== "threw" ? dRes : null;
+      t("LAT-PG-F3D GUARD (real SQL, VERIFY-1 #6): the details query throws -> the pass does not throw, the labelled email is still created (1), kind details_load_failed", [dRes === "threw", f3Creates - beforeD, dOk?.created, dOk?.kinds["autotask:details_load_failed"], (await recF("lat-f3d"))?.outcome], [false, 1, 1, 1, "created"]);
+      globalThis.fetch = realFetch;
+      for (const [k, v] of [["JOURNEY_PROXY_URL", envBefore.url], ["JOURNEY_PROXY_TOKEN", envBefore.token]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      t("LAT-PG-F3J GUARD (VERIFY-1 #5): with a journey proxy configured, the real heartbeat passes made 0 journey calls; the details step ran through the stubs", [journeyFetches, f3Details.updates > 0, f3Details.reads > 0], [0, true, true]);
     }
   }
 

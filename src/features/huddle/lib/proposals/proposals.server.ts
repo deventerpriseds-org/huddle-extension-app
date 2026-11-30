@@ -334,7 +334,9 @@ export function approveDepsFor(caller: { entra_object_id?: string; entra_email?:
       const { resolveTaskEmail } = await import("../journey/identity");
       const resolved = (await resolveTaskEmail(caller ?? {})) ?? caller?.entra_email ?? "";
       const { getTasksForUser } = await import("../tasks/tasks.server");
-      return (await getTasksForUser(resolved, undefined, { includeBlocked: true })).map((t) => ({ id: t.id, title: t.title ?? "" }));
+      // `description` (returned by the includeBlocked read) is carried through for the label auto-task's details step
+      // (AC-actions-label-task-details M-7); approveProposal ignores it, so the manual approve is unchanged.
+      return (await getTasksForUser(resolved, undefined, { includeBlocked: true })).map((t) => ({ id: t.id, title: t.title ?? "", description: typeof (t as { description?: unknown }).description === "string" ? ((t as { description?: string }).description as string) : null }));
     },
     // The EXISTING journey create: quick_create_task through the one journey chokepoint, as the voice and
     // text create paths do. journey owns scheduling and its own dedup; Huddle never inserts a task row.
@@ -356,5 +358,56 @@ export function approveDepsFor(caller: { entra_object_id?: string; entra_email?:
         return { ok: true, taskId: null };
       }
     },
+  };
+}
+
+/** AC-actions-label-task-details section 4 (AC-B.1 / AC-B.16): the label auto-task's ONE kind of task edit -- journey's
+ *  EXISTING update_task through the ONE journey chokepoint, with args EXACTLY {task_id, description} (no status, title,
+ *  schedule, assignee or tags, AC-B.2). Kept OUT of approveDepsFor so the manual approve makes 0 update calls
+ *  (AC-B.15). Resolves journey's own success flag; journey's error text is never returned or logged (AC-D.3). */
+export function taskDescriptionWriterFor(caller: { entra_object_id?: string; entra_email?: string } | undefined): (taskId: string, description: string) => Promise<boolean> {
+  return async (taskId, description) => {
+    const { invokeJourneyTool } = await import("../journey/proxy.functions");
+    const r = await invokeJourneyTool({
+      toolName: "update_task",
+      args: { task_id: taskId, description },
+      caller: caller ?? {},
+      context: { source: "huddle", huddleId: PROPOSALS_HUDDLE, agentId: PROPOSALS_AGENT },
+    });
+    return r.ok === true;
+  };
+}
+
+/** Pure (VERIFY-1 #2 / #3): journey get_tasks output -> the description of task `taskId`, or null when that task is not
+ *  in the output or the output does not parse. `{description: null}` = the task was found and has no description. */
+export function taskDescriptionFromGetTasks(output: string, taskId: string): { description: string | null } | null {
+  try {
+    const parsed = JSON.parse(output) as { tasks?: Array<{ id?: unknown; description?: unknown }> } | null;
+    const tasks = Array.isArray(parsed?.tasks) ? parsed!.tasks : [];
+    const t = tasks.find((x) => x && x.id === taskId);
+    if (!t) return null;
+    return { description: typeof t.description === "string" ? t.description : null };
+  } catch {
+    return null;
+  }
+}
+
+/** VERIFY-1 #2 / #3 (Q-2 always keep): the label auto-task's read of journey's CURRENT (canonical) description of ONE
+ *  task, through journey's EXISTING get_tasks title search (status-agnostic, newest first, 50 rows) and the ONE journey
+ *  chokepoint -- never the mirror. null = not readable this pass (call failed, or the id is not in the search result);
+ *  the caller then writes nothing. Read-only: no journey state changes. journey's text is never logged. */
+export function taskDescriptionReaderFor(caller: { entra_object_id?: string; entra_email?: string } | undefined): (taskId: string, title: string) => Promise<{ description: string | null } | null> {
+  return async (taskId, title) => {
+    const query = String(title ?? "").trim();
+    if (!taskId || !query) return null;
+    const { invokeJourneyTool } = await import("../journey/proxy.functions");
+    const r = await invokeJourneyTool({
+      toolName: "get_tasks",
+      args: { query: query.slice(0, 160) },
+      caller: caller ?? {},
+      context: { source: "huddle", huddleId: PROPOSALS_HUDDLE, agentId: PROPOSALS_AGENT },
+    });
+    if (r.ok !== true || typeof r.output !== "string") return null;
+    return taskDescriptionFromGetTasks(r.output, taskId);
   };
 }

@@ -1,5 +1,21 @@
 # Project Memory — huddle-extension-app
 
+## Label auto-task: waits for the AI to-do + email details on the task (2026-11-30, PR #305; NOT owner-confirmed live) -- ACT:actions-label-task-details
+- Owner: the labelled email's task must carry the AI-pulled to-do AND the email details. Root cause measured: the label pass
+  ran BEFORE classify in each heartbeat, so tasks were titled from the subject and journey's parser wrote a generic description.
+- Now: a labelled email waits up to `labelAiWaitMinutes` (default 60, 0 = old) while the classifier will judge it; open
+  verdict -> its to-do; none/not_checked/stale/no verdict in time -> subject (an older proposal's to-do is NEVER reused).
+- After create, a fixed model-free block (source line, sender, subject, received in owner TZ, AI note for open verdicts; no
+  body) is written via journey update_task {task_id, description} ON TOP of journey's CURRENT text (read from journey via
+  get_tasks, never the mirror; unreadable -> no write). One block per task forever; owner may move/delete it.
+- Back-fill: ONLY records whose own outcome is `created` (10 open tasks at merge). The hand-approved (`decided`) extension
+  was WITHDRAWN (VERIFY-2 #1): a linked approval is indistinguishable from a created one, so it could write into the
+  owner's own task. Consequence: 1 hand-added task (CDM form) gets no block.
+- Categories: only 32 file emails carry the column, all stored; the other 384 came from file versions without it, which
+  OneDrive no longer keeps. Owner said focus only on Action Needed.
+- Hardening: twice this session a restored container left a STALE INDEX; `git add one-file && commit` reverted 10 builder
+  files (be94f3d2, restored next commit). Always `git diff --cached --stat` before committing after any restart.
+
 ## Outlook "Action Needed" label -> automatic board task (2026-11-28, #303 MERGED 0db41631, deploy-swa 46117556048 SUCCESS, back-fill applied 46118406561, 3/3 auto-tasks done per azure-pg-query 46119414397, UAT 46119899445 60/60; NOT owner-confirmed live) -- ACT:actions-label-autotask
 - MEASURED (probe P-8, run 46110175163): the email feed file now carries `categories` (array of strings; 3 x
   ["Action Needed"], 2 x []) and `status` ("pending") on 5 of 98 records. Before this change mapFeedMessage DROPPED

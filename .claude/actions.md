@@ -5579,3 +5579,20 @@ Owner: *"Items that are tentative on my schedule should be on the same exclusion
       counts query 46119414397: with_categories 5, action_needed 3, with_status 5, autotask_done 3. UAT 46119899445 60/60
       (after #304 updated the Modules expectation for Meetings).
 - [ ] Owner confirms the 3 "Action Needed" emails are on his board.
+
+## ACT:actions-label-task-details (2026-11-30)
+Owner: "emails tagged action needed have the task ai pulled from the email automatically created in the backlog with
+the email details attached ... scheduled and groomed like any other task". Then: "Just focus on the ones we have
+tagged as action needed category" (old-category recovery dropped).
+- [x] Measured: board read (journey) -- 13 auto-created tasks, none with email details; titles from subject because the
+      label pass runs BEFORE classify (actions.server.ts runActionsClassify). Ledger: 22 Action Needed rows, 10 created.
+- [x] Categories: back-fill dry run 46336644340 -- read 32 with categories, stored-missing 0 (all in DB). The other 384
+      stored emails came from file versions without the column; those versions are gone from OneDrive history.
+- [x] AC written by independent ac-writer: docs/qc-evidence/AC-actions-label-task-details.md (51949575).
+- [x] Build + 3 verifier loops on PR #305 (loop 1 FIX: stale to-do title, journey text discarded; loop 2 FIX: hand-approved
+      scope addition could write into the owner's own linked task -> WITHDRAWN, block-on-block; loop 3 SHIP). 474/0 + 70/0.
+      Q-2 changed to ALWAYS KEEP journey's description (block on top). Pre-deploy: 10 open created tasks get the block.
+- [ ] Merge, deploy, UAT, live check of the details on the board. NOT owner-confirmed.
+- [ ] Backlog (LOW, VERIFY-3): lower() is locale-dependent for non-ASCII labels in loadDetailsRows; attached-proposals read
+      is unbounded (fails closed); purged-row selection covered by SQL text only.
+- [ ] Owner decision: 2 labelled emails he dismissed earlier -- keep respecting the dismissal, or let the label override.
