@@ -386,8 +386,10 @@ export type ActionResult =
 
 export interface ApproveDeps {
   store: ProposalStore;
-  /** The owner's open board tasks (not DONE, BLOCKED included -- the create-dedup rule). Throws on failure. */
-  openTasks(): Promise<Array<{ id: string; title: string }>>;
+  /** The owner's open board tasks (not DONE, BLOCKED included -- the create-dedup rule). Throws on failure.
+   *  `description` rides along for the label auto-task's details step only (AC-actions-label-task-details AC-B.11 /
+   *  B.12); approveProposal never reads it. */
+  openTasks(): Promise<Array<{ id: string; title: string; description?: string | null }>>;
   /** The EXISTING journey create (quick_create_task through invokeJourneyTool). */
   createTask(title: string, dueDate: string | null): Promise<{ ok: true; taskId: string | null } | { ok: false; error: string }>;
   metaGuard?(title: string): CapabilityDeferral | null;
