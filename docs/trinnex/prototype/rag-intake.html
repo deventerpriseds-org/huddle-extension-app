@@ -1,0 +1,419 @@
+<title>Trinnex Intake</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<!--
+WHAT:          Clickable prototype of "Trinnex Intake": one review queue inside the Trinnex Library that sorts every
+               candidate work item (Fireflies meetings, Teams messages, work emails, sent mail, uploaded files) into
+               Auto-add / Needs you / Auto-skip, so obvious items load themselves and only uncertain ones reach the owner.
+WHY:           Owner 2026-11-30: "the trinnex rag is empty despite tons of valid high-confidence items"; "Open Meetings
+               takes me to the action module which doesn't have the intuitive options for confirming items for the rag".
+               MEASURED 2026-11-30 (azure-pg-query runs 46431912102 + follow-ups, counts only): chat.fireflies_meetings
+               46 rows, 0 triaged, 0 trinnex_state set; trinnex.library_items 0 rows; correspondence_ledger
+               teams 784 / email 416 / sent 133 / transcript 47 -- and Trinnex memory accepts only kinds
+               "meeting" | "upload" (lib/trinnex/memory.server.ts TrinnexSourceKind), so emails and Teams never reach it.
+               Library "Open Meetings" calls setView("actions"), not "meetings" (TrinnexLibraryView.tsx:288).
+SUPERSEDES:    nothing. SUPERSEDED-BY: nothing -- current.
+EVIDENCE:      docs/trinnex/prototype/base.css (Compass tokens copied below), meetings.html, library.html.
+Static prototype: no backend, all state in memory, nothing is saved. THIS REPO IS PUBLIC: every name, title and
+line below is INVENTED.
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: Huddle phone shell -- app bar, scrolling column, bottom tab bar; wide screens get a centred 760px column. */
+:root {
+  --radius: 0.625rem;
+  --background: oklch(0.985 0.005 210);
+  --foreground: oklch(0.22 0.03 220);
+  --surface: oklch(1 0 0);
+  --muted: oklch(0.965 0.006 220);
+  --muted-foreground: oklch(0.52 0.02 225);
+  --primary: oklch(0.34 0.055 200);
+  --primary-foreground: oklch(0.985 0.005 210);
+  --accent: oklch(0.94 0.02 195);
+  --accent-foreground: oklch(0.30 0.05 200);
+  --ai: oklch(0.55 0.22 295);
+  --ai-soft: oklch(0.95 0.04 295);
+  --success: oklch(0.62 0.14 155);
+  --success-soft: oklch(0.95 0.04 155);
+  --warning: oklch(0.72 0.16 55);
+  --warning-soft: oklch(0.96 0.04 75);
+  --warning-text: oklch(0.42 0.10 55);
+  --destructive: oklch(0.58 0.22 27);
+  --border: oklch(0.92 0.008 220);
+  --shadow-soft: 0 1px 2px oklch(0 0 0 / 0.04), 0 8px 24px -12px oklch(0 0 0 / 0.10);
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --background: oklch(0.16 0.02 220); --foreground: oklch(0.96 0.005 210);
+    --surface: oklch(0.20 0.025 220); --muted: oklch(0.26 0.02 220); --muted-foreground: oklch(0.72 0.02 220);
+    --primary: oklch(0.85 0.05 195); --primary-foreground: oklch(0.18 0.03 220);
+    --accent: oklch(0.30 0.04 200); --accent-foreground: oklch(0.96 0.005 210);
+    --ai: oklch(0.72 0.18 295); --ai-soft: oklch(0.28 0.08 295);
+    --success: oklch(0.70 0.13 155); --success-soft: oklch(0.27 0.05 155);
+    --warning: oklch(0.78 0.15 60); --warning-soft: oklch(0.27 0.05 60); --warning-text: oklch(0.85 0.12 60);
+    --destructive: oklch(0.68 0.19 22); --border: oklch(1 0 0 / 0.10);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --background: oklch(0.16 0.02 220); --foreground: oklch(0.96 0.005 210);
+  --surface: oklch(0.20 0.025 220); --muted: oklch(0.26 0.02 220); --muted-foreground: oklch(0.72 0.02 220);
+  --primary: oklch(0.85 0.05 195); --primary-foreground: oklch(0.18 0.03 220);
+  --accent: oklch(0.30 0.04 200); --accent-foreground: oklch(0.96 0.005 210);
+  --ai: oklch(0.72 0.18 295); --ai-soft: oklch(0.28 0.08 295);
+  --success: oklch(0.70 0.13 155); --success-soft: oklch(0.27 0.05 155);
+  --warning: oklch(0.78 0.15 60); --warning-soft: oklch(0.27 0.05 60); --warning-text: oklch(0.85 0.12 60);
+  --destructive: oklch(0.68 0.19 22); --border: oklch(1 0 0 / 0.10);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { background: var(--background); color: var(--foreground); font-family: var(--font-sans); font-size: 15px; line-height: 1.45; }
+button { font: inherit; color: inherit; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--ai); outline-offset: 2px; }
+.app { max-width: 760px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 0 96px; }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--surface); }
+.bar { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--surface); border-bottom: 1px solid var(--border); margin: 0 calc(-1 * max(16px, env(safe-area-inset-left, 0px))) 16px; padding: 12px max(16px, env(safe-area-inset-left, 0px)); display: flex; align-items: center; gap: 12px; }
+.bar h1 { font-size: 17px; font-weight: 600; margin: 0; flex: 1; text-align: center; }
+.icon-btn { border: 0; background: transparent; width: 36px; height: 36px; border-radius: 8px; display: grid; place-items: center; cursor: pointer; }
+.icon-btn:hover { background: var(--muted); }
+.ic { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.ic-sm { width: 14px; height: 14px; }
+.stack { display: flex; flex-direction: column; gap: 12px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: calc(var(--radius) + 4px); padding: 16px; }
+.muted { color: var(--muted-foreground); }
+.small { font-size: 13px; }
+.proto-tag { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ai); background: var(--ai-soft); border-radius: 999px; padding: 3px 9px; align-self: flex-start; }
+
+/* Status band: what's in memory vs what was found */
+.status { display: grid; grid-template-columns: auto 1fr; gap: 14px; align-items: center; }
+.status .big { font-size: 34px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1; }
+.sources { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; margin-top: 12px; }
+.src { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px; display: flex; flex-direction: column; gap: 2px; background: var(--background); }
+.src b { font-size: 18px; font-variant-numeric: tabular-nums; }
+.src .k { font-size: 12px; color: var(--muted-foreground); display: flex; gap: 6px; align-items: center; }
+.src .now { font-size: 11px; color: var(--muted-foreground); }
+.src.new { border-style: dashed; border-color: var(--ai); }
+
+.iris { display: flex; gap: 12px; align-items: flex-start; }
+.avatar { width: 36px; height: 36px; border-radius: 50%; background: var(--accent); color: var(--accent-foreground); display: grid; place-items: center; font-weight: 600; font-size: 13px; flex: none; }
+
+/* Buckets */
+.tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+.tab { border: 1px solid var(--border); background: var(--surface); border-radius: 999px; padding: 7px 12px; font-size: 14px; cursor: pointer; white-space: nowrap; display: inline-flex; gap: 6px; align-items: center; }
+.tab[aria-selected="true"] { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+.tab .n { font-variant-numeric: tabular-nums; font-weight: 600; }
+.bucket-help { font-size: 13px; color: var(--muted-foreground); margin: 0; }
+.bulk { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+
+.item { background: var(--surface); border: 1px solid var(--border); border-radius: calc(var(--radius) + 2px); padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.item-top { display: flex; gap: 10px; align-items: flex-start; }
+.item-main { flex: 1; min-width: 0; }
+.item-title { font-weight: 600; overflow-wrap: anywhere; }
+.meta { font-size: 12px; color: var(--muted-foreground); display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 2px; }
+.chip { font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; background: var(--muted); color: var(--muted-foreground); white-space: nowrap; }
+.conf { font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; white-space: nowrap; }
+.conf.high { background: var(--success-soft); color: var(--success); }
+.conf.mid { background: var(--warning-soft); color: var(--warning-text); }
+.conf.low { background: var(--muted); color: var(--muted-foreground); }
+.why { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.why li { display: flex; gap: 6px; align-items: flex-start; }
+.why .plus { color: var(--success); flex: none; }
+.why .minus { color: var(--warning-text); flex: none; }
+.question { background: var(--warning-soft); color: var(--warning-text); border-radius: var(--radius); padding: 8px 10px; font-size: 13px; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.btn { border: 1px solid var(--border); background: var(--surface); border-radius: var(--radius); padding: 8px 14px; font-size: 14px; font-weight: 500; cursor: pointer; min-height: 40px; }
+.btn:hover { background: var(--muted); }
+.btn.primary { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+.btn.ai { background: var(--ai); color: var(--primary-foreground); border-color: var(--ai); }
+.btn.ghost { border-color: transparent; background: transparent; }
+.btn.link { border: 0; background: transparent; color: var(--primary); padding: 8px 4px; }
+.speakers { display: flex; flex-direction: column; gap: 6px; }
+.spk { display: grid; grid-template-columns: 82px 1fr; gap: 8px; align-items: center; font-size: 13px; }
+.spk select { font: inherit; font-size: 13px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--background); color: var(--foreground); min-width: 0; }
+.spk .clue { grid-column: 2; font-size: 12px; color: var(--muted-foreground); margin-top: -4px; }
+.empty { text-align: center; padding: 28px 16px; color: var(--muted-foreground); }
+
+/* Rules sheet */
+details.rules summary { cursor: pointer; font-weight: 600; list-style: none; display: flex; align-items: center; gap: 8px; }
+details.rules summary::-webkit-details-marker { display: none; }
+.rule-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.rule-table th, .rule-table td { text-align: left; padding: 8px 6px; border-top: 1px solid var(--border); vertical-align: top; }
+.rule-table th { font-size: 12px; color: var(--muted-foreground); font-weight: 600; }
+.scroll-x { overflow-x: auto; }
+.toggles { display: flex; flex-direction: column; gap: 10px; }
+.toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 14px; }
+.switch { appearance: none; width: 42px; height: 24px; border-radius: 999px; background: var(--border); position: relative; cursor: pointer; flex: none; transition: background .15s; }
+.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--surface); transition: transform .15s; box-shadow: 0 1px 2px oklch(0 0 0 / .2); }
+.switch:checked { background: var(--success); }
+.switch:checked::after { transform: translateX(18px); }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.seg button { border: 0; background: var(--surface); padding: 7px 12px; font-size: 13px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--primary); color: var(--primary-foreground); }
+
+.tabbar { position: fixed; left: 0; right: 0; bottom: 0; background: var(--surface); border-top: 1px solid var(--border); display: flex; justify-content: space-around; padding: 6px max(8px, env(safe-area-inset-left, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)); z-index: 5; }
+.tabbar span { font-size: 11px; display: flex; flex-direction: column; align-items: center; gap: 2px; color: var(--muted-foreground); padding: 4px 10px; border-radius: 10px; }
+.tabbar span.on { color: var(--foreground); background: var(--muted); font-weight: 600; }
+.toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(76px + env(safe-area-inset-bottom, 0px)); background: var(--foreground); color: var(--background); border-radius: var(--radius); padding: 10px 14px; font-size: 14px; display: flex; gap: 12px; align-items: center; box-shadow: var(--shadow-soft); z-index: 20; max-width: calc(100% - 32px); }
+.toast[hidden] { display: none; }
+.toast button { border: 0; background: transparent; color: var(--background); font-weight: 700; cursor: pointer; text-decoration: underline; }
+.confirm { border: 1px solid var(--ai); background: var(--ai-soft); border-radius: var(--radius); padding: 12px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<div class="app">
+  <header class="bar">
+    <button class="icon-btn" type="button" aria-label="Back to Trinnex Library"><svg class="ic" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
+    <h1>Trinnex Library</h1>
+    <span style="width:36px"></span>
+  </header>
+
+  <main class="stack">
+    <span class="proto-tag">Prototype · sample data · nothing is saved</span>
+
+    <!-- 1. Status: what memory has vs what was found -->
+    <section class="card" aria-labelledby="status-h">
+      <div class="status">
+        <div class="big" id="memCount">0</div>
+        <div>
+          <div id="status-h" style="font-weight:600">items in Trinnex memory</div>
+          <div class="small muted" id="statusLine">Huddle found work items it can add. Clear ones load on their own; you only see the unclear ones.</div>
+        </div>
+      </div>
+      <div class="sources" aria-label="Where the candidates come from">
+        <div class="src"><span class="k">Meetings</span><b>46</b><span class="now">today: only by hand</span></div>
+        <div class="src new"><span class="k">Teams messages</span><b>784</b><span class="now">today: never added</span></div>
+        <div class="src new"><span class="k">Work email in</span><b>416</b><span class="now">today: never added</span></div>
+        <div class="src new"><span class="k">Work email sent</span><b>133</b><span class="now">today: never added</span></div>
+        <div class="src"><span class="k">Uploaded files</span><b>0</b><span class="now">drop zone below</span></div>
+      </div>
+      <p class="small muted" style="margin:10px 0 0">Real counts from your account on Nov 30. The dashed ones are new sources: Trinnex memory can't take them yet.</p>
+    </section>
+
+    <!-- 2. Who can use it -->
+    <section class="card iris">
+      <div class="avatar" aria-hidden="true">IC</div>
+      <div class="stack" style="gap:4px">
+        <div style="font-weight:600">Iris and Eli search this in your 1:1 with them</div>
+        <div class="small muted" id="irisLine">Right now a search finds nothing, because memory is empty. Iris told you she had no access. She did search, got no results, and described it wrongly.</div>
+      </div>
+    </section>
+
+    <!-- 3. The queue -->
+    <section class="stack" aria-labelledby="queue-h">
+      <h2 id="queue-h" style="font-size:16px;margin:4px 0 0">Review queue</h2>
+      <div class="tabs" role="tablist" aria-label="Buckets">
+        <button class="tab" role="tab" id="tab-needs" aria-selected="true" data-b="needs">Needs you <span class="n" data-count="needs"></span></button>
+        <button class="tab" role="tab" id="tab-auto" aria-selected="false" data-b="auto">Auto-added <span class="n" data-count="auto"></span></button>
+        <button class="tab" role="tab" id="tab-skip" aria-selected="false" data-b="skip">Auto-skipped <span class="n" data-count="skip"></span></button>
+        <button class="tab" role="tab" id="tab-done" aria-selected="false" data-b="done">In memory <span class="n" data-count="done"></span></button>
+      </div>
+      <p class="bucket-help" id="bucketHelp"></p>
+      <div id="bulk"></div>
+      <div class="stack" id="list" role="tabpanel"></div>
+    </section>
+
+    <!-- 4. The rules, editable -->
+    <section class="card">
+      <details class="rules" id="rules">
+        <summary><svg class="ic" viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h6"/></svg>How Huddle sorts items <span class="small muted" style="font-weight:400">· tap to change</span></summary>
+        <div class="stack" style="margin-top:14px">
+          <div class="toggle"><span>How strict</span>
+            <div class="seg" role="group" aria-label="Strictness">
+              <button type="button" data-strict="strict" aria-pressed="false">Strict</button>
+              <button type="button" data-strict="balanced" aria-pressed="true">Balanced</button>
+              <button type="button" data-strict="loose" aria-pressed="false">Loose</button>
+            </div>
+          </div>
+          <p class="small muted" style="margin:0" id="strictHelp"></p>
+          <div class="toggles">
+            <label class="toggle">Auto-add meetings<input type="checkbox" class="switch" id="sw-meeting" checked></label>
+            <label class="toggle">Auto-add Teams threads<input type="checkbox" class="switch" id="sw-teams" checked></label>
+            <label class="toggle">Auto-add work email threads<input type="checkbox" class="switch" id="sw-email" checked></label>
+            <label class="toggle">Auto-add my sent email<input type="checkbox" class="switch" id="sw-sent"></label>
+          </div>
+          <div class="scroll-x">
+            <table class="rule-table">
+              <thead><tr><th>Source</th><th>Auto-add when</th><th>Ask you when</th><th>Auto-skip when</th></tr></thead>
+              <tbody>
+                <tr><td>Meeting</td><td>a work meeting (named file or known series) over 10 min, with at least 2 speakers</td><td>a speaker can't be told apart, or it may be personal</td><td>under 3 min, a test call, or a solo recording</td></tr>
+                <tr><td>Teams</td><td>a work thread of 4+ messages carrying a decision, date, number or to-do</td><td>a 1:1 chat that mixes work and personal</td><td>reactions, "thanks", "ok", or a join notice</td></tr>
+                <tr><td>Email</td><td>a thread with a work address that has a decision, ask or attachment</td><td>a new sender, or a thread forwarded from outside</td><td>newsletters, calendar notices, auto-replies, Huddle's own minutes</td></tr>
+                <tr><td>Sent</td><td>off by default: a reply already rides in its thread</td><td>a long note you wrote with no reply yet</td><td>one-line replies</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="small muted" style="margin:0">Anything auto-added can be removed for 14 days with one tap, and every passage keeps a link to its source.</p>
+        </div>
+      </details>
+    </section>
+  </main>
+</div>
+
+<nav class="tabbar" aria-label="App sections (mock)">
+  <span>Huddle</span><span>Board</span><span>Modules</span><span>Files</span><span class="on">Apps</span>
+</nav>
+<div class="toast" id="toast" hidden></div>
+
+<script>
+// Sample candidates. INVENTED titles, people and text (public repo).
+const ITEMS = [
+  { id: "m1", src: "Meeting", sw: "meeting", title: "Pump Station 4 design review", date: "Nov 24", score: 0.93, bucket: "auto",
+    why: ["+Named transcript file and the Design Review series", "+42 min, 4 speakers", "+3 action items already pulled out"] },
+  { id: "m2", src: "Meeting", sw: "meeting", title: "Engineering Leaders weekly", date: "Nov 21", score: 0.91, bucket: "auto",
+    why: ["+Recurring series you joined 6 times", "+55 min, 7 speakers"] },
+  { id: "m3", src: "Meeting", sw: "meeting", title: "Nov 18, 2:04 PM", date: "Nov 18", score: 0.62, bucket: "needs",
+    why: ["+31 min, 3 speakers", "-No named file and no series, so the topic is unclear"],
+    question: "Who is talking? Naming the speakers makes Iris's answers say who said what.",
+    speakers: [
+      { label: "Speaker 1", clue: "“Thanks for making time, I'll share the schedule.”", guess: "Me" },
+      { label: "Speaker 2", clue: "“Jordan here, I own the permit set.”", guess: "Jordan Pike" },
+      { label: "Speaker 3", clue: "“Budget's tight on phase two.”", guess: "" } ] },
+  { id: "m4", src: "Meeting", sw: "meeting", title: "Nov 15, 7:40 PM", date: "Nov 15", score: 0.38, bucket: "needs",
+    why: ["+2 speakers", "-Evening, 14 min: may be personal"], question: "Work or personal? Personal calls stay out of Trinnex." },
+  { id: "m5", src: "Meeting", sw: "meeting", title: "Nov 12, 9:01 AM", date: "Nov 12", score: 0.08, bucket: "skip",
+    why: ["-1 min 40 s, one speaker: a test recording"] },
+  { id: "t1", src: "Teams", sw: "teams", title: "#delivery-ops: valve submittal slip", date: "Nov 26", score: 0.88, bucket: "auto",
+    why: ["+11 messages in a work channel", "+Has a new date and an owner"] },
+  { id: "t2", src: "Teams", sw: "teams", title: "Chat with Riley Moss", date: "Nov 25", score: 0.55, bucket: "needs",
+    why: ["+Mentions the Q1 staffing plan", "-Half the thread is weekend plans"], question: "Add only the work part? Huddle would keep the 6 staffing messages and leave the rest." , split: true },
+  { id: "t3", src: "Teams", sw: "teams", title: "Meeting chat: “joined the meeting” × 9", date: "Nov 24", score: 0.03, bucket: "skip",
+    why: ["-Join notices only"] },
+  { id: "e1", src: "Email", sw: "email", title: "RE: Change order 7 pricing", date: "Nov 27", score: 0.9, bucket: "auto",
+    why: ["+5-message thread with two work addresses", "+Has a number and a decision"] },
+  { id: "e2", src: "Email", sw: "email", title: "Intro: Casey from Northline Controls", date: "Nov 26", score: 0.47, bucket: "needs",
+    why: ["+Sent to your work address", "-First time this sender appears"], question: "Is this vendor part of your work? Yes adds this thread and future ones from them." },
+  { id: "e3", src: "Email", sw: "email", title: "Meeting Minutes: Engineering Leaders Nov 21", date: "Nov 21", score: 0.05, bucket: "skip",
+    why: ["-Huddle's own minutes email: the meeting itself is the source"] },
+  { id: "e4", src: "Email", sw: "email", title: "Your weekly industry digest", date: "Nov 20", score: 0.04, bucket: "skip",
+    why: ["-Newsletter"] },
+  { id: "s1", src: "Sent", sw: "sent", title: "Scope notes for the Riverside bid", date: "Nov 19", score: 0.66, bucket: "needs",
+    why: ["+Long note you wrote, 600 words", "-No reply yet, so it isn't in a thread"], question: "Add your notes as a work document?" },
+];
+const TOTALS = { needs: 214, auto: 402, skip: 763 };  // illustrative split of the real 1,379 candidates
+const HELP = {
+  needs: "Only these wait for you. One tap each. Answering a question also teaches the next sort.",
+  auto: "Clear work items. They are added on the next pass unless you remove them. You can undo for 14 days.",
+  skip: "Noise Huddle left out. Glance once; tap Add if one slipped through.",
+  done: "What Iris and Eli can search now, each passage linked to its source.",
+};
+const STRICT = {
+  strict: "Strict: only items scoring 0.90 or higher load on their own. More reach your queue.",
+  balanced: "Balanced: items scoring 0.80 or higher load on their own. Below 0.15 is skipped. Everything between asks you.",
+  loose: "Loose: items scoring 0.65 or higher load on their own. Fewer questions, more to clean up.",
+};
+const PEOPLE = ["Me", "Jordan Pike", "Riley Moss", "Sam Ortega", "Someone else…", "Not sure"];
+
+let tab = "needs", strict = "balanced", inMemory = 0, confirmingBulk = false, openSpeakers = new Set();
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const thresholds = () => ({ strict: 0.9, balanced: 0.8, loose: 0.65 })[strict];
+const swOn = (sw) => $("#sw-" + sw).checked;
+
+function resort() {
+  for (const it of ITEMS) {
+    if (it.locked) continue;
+    if (it.score < 0.15) it.bucket = "skip";
+    else if (it.score >= thresholds() && swOn(it.sw)) it.bucket = "auto";
+    else it.bucket = "needs";
+  }
+}
+function conf(s) { return s >= 0.8 ? ["high", "Clear"] : s >= 0.15 ? ["mid", "Unclear"] : ["low", "Noise"]; }
+function count(b) { return ITEMS.filter((i) => i.bucket === b).length; }
+
+function render() {
+  for (const b of ["needs", "auto", "skip", "done"]) document.querySelector(`[data-count="${b}"]`).textContent = count(b);
+  document.querySelectorAll(".tab").forEach((t) => t.setAttribute("aria-selected", String(t.dataset.b === tab)));
+  $("#bucketHelp").textContent = HELP[tab];
+  $("#memCount").textContent = inMemory;
+  $("#irisLine").textContent = inMemory
+    ? `Iris can now answer from ${inMemory} item${inMemory === 1 ? "" : "s"}, with the source quoted. Try asking her in your 1:1 about a meeting you just added.`
+    : "Right now a search finds nothing, because memory is empty. Iris told you she had no access. She did search, got no results, and described it wrongly.";
+  $("#strictHelp").textContent = STRICT[strict];
+
+  const bulk = $("#bulk");
+  const n = count("auto");
+  if (tab === "auto" && n) {
+    bulk.innerHTML = confirmingBulk
+      ? `<div class="confirm"><div>Add all ${n} sample items now (about ${TOTALS.auto} in your real account)? Each stays removable for 14 days.</div>
+          <div class="actions"><button class="btn ai" data-act="bulk-yes">Add ${n} now</button><button class="btn" data-act="bulk-no">Cancel</button></div></div>`
+      : `<div class="bulk"><span class="small muted">In your account: about ${TOTALS.auto} items</span><button class="btn ai" data-act="bulk">Add all now</button></div>`;
+  } else if (tab === "needs" && count("needs")) {
+    bulk.innerHTML = `<div class="bulk"><span class="small muted">In your account: about ${TOTALS.needs} items, shown newest first</span></div>`;
+  } else bulk.innerHTML = "";
+
+  const rows = ITEMS.filter((i) => i.bucket === tab);
+  $("#list").innerHTML = rows.length ? rows.map(card).join("") : `<div class="empty card">${tab === "needs" ? "Nothing needs you. New items sort themselves as they arrive." : "Nothing here."}</div>`;
+}
+
+function card(it) {
+  const [c, label] = conf(it.score);
+  const why = it.why.map((w) => `<li><span class="${w[0] === "+" ? "plus" : "minus"}">${w[0] === "+" ? "✓" : "?"}</span><span>${esc(w.slice(1))}</span></li>`).join("");
+  let body = `<ul class="why">${why}</ul>`;
+  if (it.bucket === "needs" && it.question) body += `<div class="question">${esc(it.question)}</div>`;
+  if (it.speakers && openSpeakers.has(it.id)) {
+    body += `<div class="speakers">${it.speakers.map((s, i) => `<label class="spk"><span>${s.label}</span>
+      <select id="spk-${it.id}-${i}">${PEOPLE.map((p) => `<option${p === s.guess ? " selected" : ""}>${p}</option>`).join("")}${s.guess ? "" : '<option selected>Not sure</option>'}</select></label>
+      <div class="spk"><span></span><span class="clue">${esc(s.clue)}</span></div>`).join("")}</div>`;
+  }
+  let acts = "";
+  if (it.bucket === "needs") {
+    if (it.speakers && !openSpeakers.has(it.id)) acts = `<button class="btn primary" data-act="speakers" data-id="${it.id}">Name speakers</button><button class="btn" data-act="add" data-id="${it.id}">Add as is</button>`;
+    else if (it.speakers) acts = `<button class="btn primary" data-act="add" data-id="${it.id}">Add to memory</button>`;
+    else if (it.split) acts = `<button class="btn primary" data-act="add" data-id="${it.id}">Add work part</button><button class="btn" data-act="add" data-id="${it.id}">Add all</button>`;
+    else if (/Work or personal/.test(it.question || "")) acts = `<button class="btn primary" data-act="add" data-id="${it.id}">Work, add it</button>`;
+    else acts = `<button class="btn primary" data-act="add" data-id="${it.id}">Yes, add</button>`;
+    acts += `<button class="btn ghost" data-act="skip" data-id="${it.id}">${/personal/.test(it.question || "") ? "Personal, skip" : "Skip"}</button>`;
+    if (it.src === "Meeting") acts += `<button class="btn link" data-act="full">Full meeting triage</button>`;
+  } else if (it.bucket === "auto") {
+    acts = `<button class="btn primary" data-act="add" data-id="${it.id}">Add now</button><button class="btn ghost" data-act="skip" data-id="${it.id}">Don't add</button>`;
+  } else if (it.bucket === "skip") {
+    acts = `<button class="btn" data-act="add" data-id="${it.id}">Add anyway</button>`;
+  } else {
+    acts = `<button class="btn ghost" data-act="remove" data-id="${it.id}">Remove from memory</button>`;
+  }
+  return `<article class="item"><div class="item-top"><div class="item-main"><div class="item-title">${esc(it.title)}</div>
+    <div class="meta"><span class="chip">${it.src}</span><span>${it.date}</span><span class="conf ${c}">${label} · ${it.score.toFixed(2)}</span></div></div></div>
+    ${body}<div class="actions">${acts}</div></article>`;
+}
+
+let toastTimer;
+function toast(msg, undo) {
+  const t = $("#toast");
+  t.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button type="button" id="undo">Undo</button>' : ""}`;
+  t.hidden = false;
+  if (undo) $("#undo").onclick = () => { undo(); t.hidden = true; render(); };
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), 4000);
+}
+function move(it, to) {
+  const from = it.bucket, wasLocked = it.locked;
+  if (to === "done") inMemory++; if (from === "done") inMemory--;
+  it.bucket = to; it.locked = true;
+  return () => { if (to === "done") inMemory--; if (from === "done") inMemory++; it.bucket = from; it.locked = wasLocked; };
+}
+
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.b) { tab = b.dataset.b; confirmingBulk = false; return render(); }
+  if (b.dataset.strict) { strict = b.dataset.strict; document.querySelectorAll("[data-strict]").forEach((x) => x.setAttribute("aria-pressed", String(x === b))); resort(); return render(); }
+  const it = ITEMS.find((i) => i.id === b.dataset.id);
+  switch (b.dataset.act) {
+    case "add": { const u = move(it, "done"); openSpeakers.delete(it.id); toast(`Added "${it.title}" to Trinnex memory`, u); break; }
+    case "skip": { const u = move(it, "skip"); toast(`Left out "${it.title}"`, u); break; }
+    case "remove": { const u = move(it, "skip"); toast(`Removed "${it.title}" from memory`, u); break; }
+    case "speakers": openSpeakers.add(it.id); break;
+    case "full": toast("Opens the existing Meetings module for title, series and owners (not Actions)."); break;
+    case "bulk": confirmingBulk = true; break;
+    case "bulk-no": confirmingBulk = false; break;
+    case "bulk-yes": {
+      const moved = ITEMS.filter((i) => i.bucket === "auto"); const undos = moved.map((i) => move(i, "done"));
+      confirmingBulk = false; tab = "done";
+      toast(`Added ${moved.length} items. Iris can search them now.`, () => undos.forEach((u) => u()));
+      break;
+    }
+  }
+  render();
+});
+document.querySelectorAll(".switch").forEach((s) => s.addEventListener("change", () => { resort(); render(); }));
+resort(); render();
+</script>
