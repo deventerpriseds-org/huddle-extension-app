@@ -357,3 +357,40 @@ passed; `bun scripts/meeting-triage-sql.test.ts` (real local Postgres, runs the 
 | m71 | unseen stale records kept | stale = every unwanted record | RT-N1 | FIRED (control EQUIVALENT) |
 | m72 | limit detection | `complete = true` | RT-N1c | first run UNDETERMINED (same); re-run FIRED (control EQUIVALENT) |
 
+### Chunk 4 — RT-Q2 the digest step cannot fail a long meeting, commit 60fa50b5 (+ RT-Q2d)
+
+`memory.server.ts` `ingestTrinnexSource`, digest step, queued (resume/checkpoints) runs only:
+- Before the ONE digest call, a durable marker `metadata.digest_attempts = n` is written on the source's first passage
+  (`UPDATE rag_chunks SET metadata = jsonb_set(...)`, same owner predicate as the facts-done marker), then `onProgress`
+  is called: a run that only re-reaches the digest is progress, so the worker's "runs in a row without progress"
+  counter is reset (the brief's "digest-only progress counts as progress").
+- `priorRows` reads the marker (max over the source's rows). When `DIGEST_MAX_ATTEMPTS` (2) attempts were started and
+  none finished, the next run does not call the model again: `digestFailure = "interrupted"`, so the meeting ends
+  `ingested` with every passage and fact, notice "Digest not created (interrupted)" (the existing `digest:<kind>`
+  path). Not sent to the ai-quota alert (it is not a provider failure).
+- Bounded: each digest attempt is one durable increment, so the progress reset cannot loop forever (AC-W39 still holds).
+- Library uploads and non-queued ingests are unchanged (no marker, no digest for uploads).
+
+| RT | Test now passing |
+|---|---|
+| RT-Q2 (moved, only `SOURCE` -> `QSOURCE` renamed for this file's constants) | RT-Q2 |
+| (new) bounded give-up, honest notice | RT-Q2b |
+| (new) ONE cut-off attempt is retried and the digest stored | RT-Q2c |
+| (new) a digest-only run reports progress | RT-Q2d |
+
+Existing test changed: `scripts/trinnex-memory-v2.test.ts` "W38-ingest a resumed run keeps the digest ..." counts
+`onProgress` calls to place its cut AFTER the digest; one more progress step (the marker) now precedes the digest, so
+its count is `2P + 2` (was `2P + 1`). Its assertions are unchanged. `scripts/fixtures/trinnex-v2/fake-store.ts` models
+the marker UPDATE and returns `da` from the resume SELECT.
+
+Results: redteam 57 pass; ALL TRINNEX SUITES GREEN; tsc clean.
+
+| # | Guard | Mutation | Must-fail test | Outcome |
+|---|---|---|---|---|
+| m73 | give up after DIGEST_MAX_ATTEMPTS | branch disabled | RT-Q2 | FIRED (control EQUIVALENT) |
+| m73b | same | same | RT-Q2b | FIRED (control EQUIVALENT) |
+| m74 | marker counts as progress | `progress()` removed | RT-Q2 | INERT, behaviourally equivalent there (2 digest attempts < 5 no-progress runs, so the meeting still ends ingested). RT-Q2d added |
+| m74b | same | same | RT-Q2d | FIRED (control EQUIVALENT) |
+| m75 | marker increments | always writes 0 | RT-Q2 | FIRED (control EQUIVALENT) |
+| m76 | resume reads the marker | parse removed | RT-Q2b | FIRED (control EQUIVALENT) |
+
