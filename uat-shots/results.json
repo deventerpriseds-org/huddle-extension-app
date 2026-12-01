@@ -1,0 +1,50 @@
+{
+  "results": [
+    {
+      "name": "Schedule tab opens",
+      "pass": false,
+      "detail": "no Schedule button"
+    },
+    {
+      "name": "★ This Week header renders",
+      "pass": false,
+      "detail": "no schedule-thisweek-head"
+    },
+    {
+      "name": "every ★ This Week row has a tappable star",
+      "pass": false,
+      "detail": "rows=0 starButtons=0"
+    },
+    {
+      "name": "Due this week group (none due this week — group hidden)",
+      "pass": true,
+      "detail": "0 rows"
+    },
+    {
+      "name": "Priorities tab opens",
+      "pass": false,
+      "detail": "no Priorities button"
+    },
+    {
+      "name": "every Schedule ★ This Week title is in the Priorities tab",
+      "pass": true,
+      "detail": "0 matched"
+    },
+    {
+      "name": "This Week ⋮ menu offers Move to bottom",
+      "pass": false,
+      "detail": "no This Week rows"
+    },
+    {
+      "name": "No console/page errors during the run",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "No failed/4xx/5xx requests during the run",
+      "pass": true,
+      "detail": ""
+    }
+  ],
+  "failedRequests": []
+}
