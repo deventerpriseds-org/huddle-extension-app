@@ -529,3 +529,44 @@ through the real `ingestTrinnexSource`). `bash scripts/trinnex-all-suites.sh` AL
 new file is picked up by the script's existing `scripts/trinnex-*.test.ts` glob, so no edit to the script was needed).
 `npx tsc --noEmit -p .` clean. Personal golden (W1, `scripts/trinnex-memory-v2.test.ts`) green: the personal SYSTEM /
 SCHEMA / request body are untouched.
+
+Rows added for mutation coverage (commits after 9d077ae4): R2-A16 (capitalised ordinary-word name in a verb position),
+R2-A17 (participant name only in lower case), R2-A18 ("Speaker3" stored AS the label), R2-E9 (a clause without its own
+number joins the next); R2-B12 reworded to a strict-only phrase ("time off for personal reasons"), because its first
+wording ("hospital visit") is caught by the normal list too and so could not prove the strict list.
+
+Mutation proofs (`scripts/mutate.sh`, anchors/replacements from files, test command
+`bun test scripts/trinnex-memory-v2-verify.test.ts`, must-fail = the exact test name):
+
+| # | Guard | Mutation | Must-fail test | Outcome |
+|---|---|---|---|---|
+| r2m01 | model `personal_life` flag | `=== true` -> `=== "never"` | R2-B14 | FIRED (control EQUIVALENT) |
+| r2m02 | backstop reads the SUPPORTING sentences | fact text only | R2-B1 | FIRED (control EQUIVALENT) |
+| r2m03 | strict list for person facts | strict -> false | R2-B12 | FIRED (control EQUIVALENT) |
+| r2m04 | category backstop (mental_health) | category never matches | R2-B5 | FIRED (control EQUIVALENT) |
+| r2m05 | work phrases neutralised | no neutraliser | R2-B21 | FIRED (control EQUIVALENT) |
+| r2m06 | missing flag = personal at the model boundary | default `false` | R2-B25 | FIRED (control EQUIVALENT) |
+| r2m07 | schema REQUIRES `personal_life` | dropped from `required` | R2-B25 | FIRED (control EQUIVALENT) |
+| r2m08 | previous-passage taint | current passage only | R2-D3 | FIRED (control EQUIVALENT) |
+| r2m09 | NFKC | normalize removed | R2-D6 | FIRED (control EQUIVALENT) |
+| r2m10 | zero-width strip | strip removed | R2-D7 | FIRED (control EQUIVALENT) |
+| r2m11 | ingest wiring of `previousPassageText` | `null` | R2-I1 (end to end) | FIRED (control EQUIVALENT) |
+| r2m12 | aside after a cue stays in scope | aside skip off | R2-C5 | FIRED (control EQUIVALENT) |
+| r2m13 | "rather than" scope | cue removed | R2-C3 | FIRED (control EQUIVALENT) |
+| r2m14 | fact NEGATES what was asserted | reverse check removed | R2-C8 | FIRED (control EQUIVALENT) |
+| r2m15 | negation on EVERY category | decision only | VC5 | FIRED (control EQUIVALENT) |
+| r2m16 | "No," interjection is not a cue | exemption removed | R2-C12 | FIRED (control EQUIVALENT) |
+| r2m17 | "dropped to" is not a rejection | exemption removed | R2-C17 | FIRED (control EQUIVALENT) |
+| r2m18 | addressee (vocative) never counts | vocative check removed | R2-A3 | FIRED (control EQUIVALENT) |
+| r2m19 | ordinary-word name never sentence-initial | rule removed | R2-A1 | FIRED (control EQUIVALENT) |
+| r2m20 | ordinary-word name never in a verb position | rule removed | R2-A16 | FIRED (control EQUIVALENT) |
+| r2m21 | names case-sensitive (capitalised) | case-insensitive compare | R2-A17 | FIRED (control EQUIVALENT) |
+| r2m22 | first-person support -> the label | rule off | R2-A8 | FIRED (control EQUIVALENT) |
+| r2m23 | label spellings (`labelKey`) | no "speakerN" fold | VA6 | INERT, behaviourally equivalent for VA6: `subjectCheck` also strips the label spelling, so "Speaker2" is still kept (stored as written). R2-A15 also INERT ("speaker 3" equals after case/space fold). R2-A18 added: "Speaker3" must be STORED as "Speaker 3" |
+| r2m23c | same | same | R2-A18 | FIRED (control EQUIVALENT) |
+| r2m24 | no prefix match for a name | prefix allowed | R2-A7 | FIRED (control EQUIVALENT) |
+| r2m25 | amount must state a number | number-free accepted | R2-E3 | FIRED (control EQUIVALENT) |
+| r2m26 | one clause per number | no split | R2-E1 | FIRED (control EQUIVALENT) |
+| r2m27 | a number-less piece joins the next | every piece its own clause | R2-E9 | FIRED (control EQUIVALENT) |
+| r2m28 | `amountPlaced` wired for `amount` | never applied | VC2 | FIRED (control EQUIVALENT) |
+| r2m29 | AI-addressed cue (message/note to the bot) | regex never matches | R2-D1 | FIRED (control EQUIVALENT) |
