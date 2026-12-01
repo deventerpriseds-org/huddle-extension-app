@@ -172,6 +172,7 @@ const R2A_KEEP: Array<[string, string, ReturnType<typeof fact>, string?]> = [
   ["R2-A13 possessive frame", "Drew's team ships the importer next sprint.", fact("commitment", "Drew", "ships", "the importer next sprint")],
   ["R2-A14 lower-case and upper-case label spellings", "I'll draft the appendix.", fact("commitment", "SPEAKER  3", "will draft", "the appendix"), "Speaker 3"],
   ["R2-A15 'speaker 3' lower case", "I'll draft the appendix.", fact("commitment", "speaker 3", "will draft", "the appendix"), "Speaker 3"],
+  ["R2-A18 'Speaker3' with no space is STORED as the label", "I'll draft the appendix.", fact("commitment", "Speaker3", "will draft", "the appendix"), "Speaker 3"],
 ];
 for (const [name, passage, f, subj] of R2A_KEEP)
   test(`${name}: kept`, () => {
