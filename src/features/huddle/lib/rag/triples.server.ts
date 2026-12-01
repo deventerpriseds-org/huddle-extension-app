@@ -165,6 +165,8 @@ export type WorkFactCategory = (typeof WORK_FACT_CATEGORIES)[number];
 
 export interface WorkTriple extends Triple {
   category: string;
+  /** Round 2 (AC-W12): true when the record or its sentence touches anyone's personal life; such a record is dropped. */
+  personal_life: boolean;
 }
 
 export interface WorkExtractResult {
@@ -199,8 +201,9 @@ const WORK_SCHEMA = {
           predicate: { type: "string" },
           object: { type: "string" },
           confidence: { type: "number" },
+          personal_life: { type: "boolean" },
         },
-        required: ["category", "subject", "predicate", "object", "confidence"],
+        required: ["category", "subject", "predicate", "object", "confidence", "personal_life"],
       },
     },
   },
@@ -227,6 +230,9 @@ export const WORK_SYSTEM =
   "Dates: keep a relative date exactly as said and add the source date, for example 'next Friday (said 2026-11-12)'; " +
   "never compute a calendar date. When the passage replaces an old value with a new one, record only the new value. " +
   "Never record personal matters: health, allergies, family, weekend plans, small talk, jokes or filler. " +
+  "For EVERY record set personal_life: true when the record, or the sentence it comes from, mentions anyone's " +
+  "health, illness, injury, medical care, medication, mental health, pregnancy, parental or other personal leave, " +
+  "family members, relationships or caregiving; such records are discarded, so when in doubt set it to true. " +
   "Every object must use words from the passage. Confidence 0-1. At most 5 records; an empty array when the passage " +
   "has no durable work fact.";
 
@@ -290,7 +296,10 @@ export async function extractWorkFactsDetailed(text: string, ctx: WorkFactContex
   if (!r.raw) return none();
   try {
     const parsed = JSON.parse(r.raw) as { facts?: unknown };
-    const facts = Array.isArray(parsed.facts) ? (parsed.facts as WorkTriple[]).slice(0, 5) : [];
+    // Round 2 (AC-W12): a record without a boolean personal_life is treated as personal (fail closed).
+    const facts = Array.isArray(parsed.facts)
+      ? (parsed.facts as WorkTriple[]).slice(0, 5).map((f) => ({ ...f, personal_life: typeof f?.personal_life === "boolean" ? f.personal_life : true }))
+      : [];
     return { triples: facts, failureKind: null };
   } catch {
     return none("bad_output");

@@ -153,7 +153,8 @@ interface Deps {
 }
 /** What the facts dependency returns: the work extractor's shape (category per fact; a fact without one is dropped). */
 export interface TrinnexExtractResult {
-  triples: Array<{ subject: string; predicate: string; object: string; confidence: number; category?: string }>;
+  /** `personal_life` (round 2, AC-W12): the model's own mark that a record touches anyone's personal life; true drops it. */
+  triples: Array<{ subject: string; predicate: string; object: string; confidence: number; category?: string; personal_life?: boolean }>;
   failureKind: string | null;
 }
 export interface LiveSources {
@@ -403,7 +404,8 @@ export async function ingestTrinnexSource(input: TrinnexIngestInput): Promise<Tr
 
   const { kind, passages } = chunkTrinnexSegments(input.segments);
   const chunkIds = new Set<string>();
-  const written: Array<{ id: string; text: string; speakerLabel: string | null; factsDone?: boolean }> = [];
+  // Fix round 2 (VC10): each passage keeps the text of the passage before it, so an instruction cue there taints it.
+  const written: Array<{ id: string; text: string; speakerLabel: string | null; factsDone?: boolean; prevText: string | null }> = [];
   // VA9: checked before EVERY write. On stop, delete what this run wrote and write nothing more.
   const stopped = async (): Promise<boolean> => (input.shouldStop ? Boolean(await input.shouldStop()) : false);
   const cancel = async (): Promise<TrinnexIngestResult> => {
@@ -411,12 +413,14 @@ export async function ingestTrinnexSource(input: TrinnexIngestInput): Promise<Tr
     console.info(`[trinnex] ingest cancelled source_kind=${input.sourceKind} passages_removed=${chunkIds.size}`);
     return { chunks: 0, facts: 0, factsFailure: null, cancelled: true };
   };
-  for (const p of passages) {
+  for (let pi = 0; pi < passages.length; pi++) {
+    const p = passages[pi];
+    const prevText = pi > 0 ? passages[pi - 1].text : null;
     const already = prior?.passages.get(md5(p.text));
     if (already) {
       if (!chunkIds.has(already.id)) {
         chunkIds.add(already.id);
-        written.push({ id: already.id, text: p.text, speakerLabel: kind === "transcript" ? (p.speakerLabel ?? p.speaker) : null, factsDone: already.factsDone });
+        written.push({ id: already.id, text: p.text, speakerLabel: kind === "transcript" ? (p.speakerLabel ?? p.speaker) : null, factsDone: already.factsDone, prevText });
       }
       continue;
     }
@@ -466,7 +470,7 @@ export async function ingestTrinnexSource(input: TrinnexIngestInput): Promise<Tr
     });
     if (!chunkIds.has(id)) {
       chunkIds.add(id);
-      written.push({ id, text: p.text, speakerLabel: kind === "transcript" ? (p.speakerLabel ?? p.speaker) : null });
+      written.push({ id, text: p.text, speakerLabel: kind === "transcript" ? (p.speakerLabel ?? p.speaker) : null, prevText });
     }
     await progress();
   }
@@ -512,7 +516,7 @@ export async function ingestTrinnexSource(input: TrinnexIngestInput): Promise<Tr
         drops.caps = (drops.caps ?? 0) + 1;
         continue;
       }
-      const a = acceptWorkFact(t, { passageText: w.text, speakerLabel: w.speakerLabel, sourceDate: day, guardedNames });
+      const a = acceptWorkFact(t, { passageText: w.text, previousPassageText: w.prevText, speakerLabel: w.speakerLabel, sourceDate: day, guardedNames });
       if (typeof a === "string") drops[a] = (drops[a] ?? 0) + 1;
       else triples.push(a);
     }

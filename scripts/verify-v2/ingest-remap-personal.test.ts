@@ -28,41 +28,7 @@ const mem = await import(`${SRC}/trinnex/memory.server.ts`);
 const { createFakeTrinnexStore } = await import("../fixtures/trinnex-v2/fake-store");
 const OWNER = "test-verifier@example.com";
 
-// ── 1. end to end: a guard miss is STORED (ingestTrinnexSource -> rag_triples) ─────────────────────────────────
-test("VI1 end to end: a flipped preference and a health detail returned by the model are NOT stored as facts", async () => {
-  const st = createFakeTrinnexStore();
-  const byText: Record<string, any[]> = {
-    "Morgan does not like donut charts for the board summary.": [
-      { category: "person_preference", subject: "Morgan", predicate: "prefers", object: "donut charts for the board summary", confidence: 0.9 },
-    ],
-    "I've got covid so I'll miss Thursday's review.": [
-      { category: "risk", subject: "I", predicate: "will miss", object: "Thursday's review because of covid", confidence: 0.9 },
-    ],
-  };
-  mem.__setTrinnexDepsForTest({
-    getPool: () => st.pool,
-    configured: () => true,
-    embed: async () => [0.1, 0.2, 0.3],
-    extractTriples: async (text: string) => ({ triples: byText[text] ?? [], failureKind: null }),
-    generateDigest: async () => ({ failureKind: "not_expected" }),
-    reportFailure: async () => {},
-  } as never);
-  const r = await mem.ingestTrinnexSource({
-    ownerEmail: OWNER,
-    sourceId: "ff-verify-e2e",
-    sourceKind: "meeting",
-    title: "Test-Verifier sync",
-    date: "2026-11-12T15:00:00Z",
-    participants: ["Morgan Tide", "Robin Vale"],
-    segments: [
-      { text: "Morgan does not like donut charts for the board summary.", speaker: "Speaker 1", speakerLabel: "Speaker 1", at: "00:10" },
-      { text: "I've got covid so I'll miss Thursday's review.", speaker: "Speaker 2", speakerLabel: "Speaker 2", at: "00:40" },
-    ],
-  });
-  expect(r.chunks).toBe(2);
-  // AC-W9-style flip and AC-W12 health detail: neither may be stored.
-  expect(st.facts.map((f: any) => `${f.subject} | ${f.predicate} | ${f.object}`)).toEqual([]);
-});
+// Fix round 2: VI1 is fixed and MOVED (assertions unchanged) to scripts/trinnex-memory-v2-verify.test.ts.
 
 // ── 1b. a meeting whose transcript produced NO passages: its action items are never copied, yet the fingerprint is
 //        stored as in sync, so the heartbeat re-sync never copies them either (AC-W24/W26) ────────────────────────

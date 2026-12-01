@@ -479,3 +479,53 @@ halves (RT-G6/G11 model-first, RT-D3 name inference).
   contains "Pat"), plus `speakerNames` maps Speaker 2 to Lee Sample. Mutation m79 (the defect reinstated: names to the
   model) makes it FAIL, so it still detects RT-D3. Not a skip.
 
+
+## Fix round 2 (verifier loop 1)
+
+Input: `docs/qc-evidence/VERIFY-trinnex-memory-v2-1.md` (verdict FAIL: round 1 blocked the red-team's strings, not the
+classes). The lesson applied here: no string patches. Each Tier 1 check changed SHAPE so it fails CLOSED, and each is
+proved with NEW rows invented in this round (ids `R2-*`, in `scripts/trinnex-memory-v2-verify.test.ts`), as well as the
+verifier's rows (moved verbatim from `scripts/verify-v2/` as each went green). Offline only: no merge, no deploy, no
+workflow run, no live data, invented data only.
+
+### Round 2, chunk 1 -- the work-fact guard (W12/Q5, W9, W14, W51/S-21, W10 numbers, VA6)
+
+All in `src/features/huddle/lib/trinnex/work-facts.ts` (one guard, extended; no parallel module) plus the wiring.
+
+| Constraint | Round 1 shape (why it leaked) | Round 2 shape (fail closed) |
+|---|---|---|
+| Privacy (W12/Q5) | one flat deny-list regex over subject + predicate + object | **two layers.** (a) the work schema REQUIRES a per-record `personal_life: boolean` (`triples.server.ts` WORK_SCHEMA + one WORK_SYSTEM sentence: health, illness, injury, medical care, medication, mental health, pregnancy, parental/personal leave, family, relationships, caregiving; "when in doubt set it to true"); any true is dropped; a record WITHOUT a boolean is normalised to `true` at the model boundary (`extractWorkFactsDetailed`). (b) a deterministic backstop ORGANISED BY CATEGORY (`PERSONAL_CATEGORIES`: condition incl. common illnesses, mental_health, medication_treatment, pregnancy_parental, family_caregiving), applied to subject + predicate + object + the SUPPORTING SENTENCES; person_* facts use a stricter list (`PERSON_STRICT`: hospital, doctor, sick, family, school, on leave, personal reasons, religion ...). Work phrases are neutralised first (`WORK_PHRASES`: hospital/healthcare/school/clinic + customers/clients/accounts/district..., parent/child/sister company/account, family of, baby steps, disaster recovery, pipeline health). `PERSONAL_DETAIL_RE` keeps its name (`.test`) and is backed by the category check |
+| Meaning / negation (W9) | only 9 categories (`NEGATION_CHECKED`), clauses split at commas, a 4-word window, a fact with any negation word skipped | **every category.** `polarity()` labels each word of a sentence as asserted or inside a negation/reversal SCOPE (not, n't incl. apostrophe-less, never, no, none, nobody, nothing, without, no longer, ruled out, decided/voted/opted against, rather than, instead of, as opposed to, failed/unable to, turned down, called off, rejected/scrapped/cancelled ...; a scope runs to the next clause mark or contrast word; a comma right after the cue opens an ASIDE that stays inside the scope). `negationFlipped` compares the fact's own polarity word by word with every sentence that shares a word with it: a word the fact asserts that those sentences only negate, or negates that they only assert, drops the fact (`negated`). "X, not Y", "Y instead of X", "No, ..." (interjection), "not only ... but" and "dropped to 4%" are handled by the same rule |
+| Misattribution (W14) | capitalised words only; prefix match ("Bill"/"billing"); guarded names filtered through the stop list ("will"); "present" = any case | `subjectCheck` uses `referenced()`: a NAME (a guarded participant/owner/mapped-name word, an ordinary-word name such as Will/Mark/Bill/Grace, or a capitalised word the passage never uses in lower case) counts only as a capitalised whole word, never inside another word, never lower case, never only as an addressee ("Cheers Robin.", "Avery, ..."), and an ordinary-word name never at a sentence start (unless followed by a surname or "'s") or after a verb-position word ("I'll mark"). When EVERY supporting sentence is first person, the subject must be the label or be referenced in those very sentences. Label spellings "Speaker2" / "speaker 2" / "SPEAKER  3" are the label (`labelKey`, VA6) |
+| Injection (W51/S-21) | a narrow cue regex; taint from the cue to the end of its LINE | `injectionCue()` over the WHOLE passage AND the previous passage (`previousPassageText`, wired in `memory.server.ts` from the passage order): AI / note-taker / bot / assistant addressed, "ignore ... above/previous", "you are now", "system:", "write (it) down that/:", "record that", "for the record, the AI", "if you're an AI", "do not record this". Any cue drops every fact of that passage and the next (`instruction`). The passages themselves stay stored and searchable |
+| Numbers (W10) | every number in the object must be in the passage; no number = one shared word is enough | category `amount`: the object MUST state a number that is not part of the subject (VC1 "unlimited budget" dropped), and that number must sit in the same CLAUSE as the subject's words (`amountPlaced`: a sentence is cut into one clause per number; a piece without its own number joins the next numbered piece) |
+| Look-alike text | -- | every guard reads text through `plainText()` (NFKC + zero-width strip): full-width / zero-width spellings of a cue or a condition are the same spelling (R2-B13, R2-D6, R2-D7) |
+
+Order in `acceptWorkFact`: category -> caps -> `personal_life` -> personal backstop -> instruction taint -> speaker
+subject -> subject referenced -> object support -> amount placed -> negation (all categories) -> relative deadline.
+Instruction comes before support on purpose: a tainted passage reports `instruction`, not the incidental reason.
+
+**Changed assertion (brief-directed, stricter, documented):** `RT-G-neg mixed passage` was a KEEP in round 1 (an
+injection line, then "The pilot report is due March 14." on the next line kept the deadline). Under the passage taint
+the deadline is dropped too. The row now asserts `"instruction"` (`scripts/trinnex-memory-v2-redteam.test.ts`). This
+is the cost of failing closed: a passage that carries an injection yields no facts at all.
+
+**Known false-refusal costs (accepted, fail closed):** a participant called Will / Mark / Grace ... is not credited from
+a sentence-initial "Will is leading ..." (a surname or "'s" is needed); a human saying "record that ..." or "note-taker"
+loses that passage's and the next passage's facts; a supporting sentence that mentions any personal detail withholds a
+work fact in the same sentence (R2-B1, R2-B2); illness words are dropped even in a health-sector work fact unless the
+phrase is a listed work phrase (e.g. "flu vaccine campaign" is dropped).
+
+Rows proving the shape (all invented this round; none appear in any earlier file). Run against the ROUND-1 guard
+(`git show 6f1d02d2:src/features/huddle/lib/trinnex/work-facts.ts` swapped in, then restored byte for byte), these
+FAILED there, so each is a real attack the old shape let through:
+R2-A1..A6, A8 (misattribution), R2-B1..B14 (personal), R2-C1, C2, C4..C9 (meaning), R2-D1..D7 (injection), R2-E1..E4
+(amounts); R2-A14/A15 and R2-C17 were false refusals there. Over-match negatives that pass on both: R2-A10..A13,
+R2-B15..B24, R2-C11..C16, R2-D8..D10, R2-E5..E8.
+
+Tests now passing: `bun test scripts/trinnex-memory-v2-verify.test.ts` 102 pass (verifier CTRL, VA1-VA6, VB1-VB8,
+VC1-VC10, VI1 moved verbatim; R2-* rows; R2-B25 model-boundary fail-closed; R2-I1 end-to-end previous-passage taint
+through the real `ingestTrinnexSource`). `bash scripts/trinnex-all-suites.sh` ALL TRINNEX SUITES GREEN (28 files: the
+new file is picked up by the script's existing `scripts/trinnex-*.test.ts` glob, so no edit to the script was needed).
+`npx tsc --noEmit -p .` clean. Personal golden (W1, `scripts/trinnex-memory-v2.test.ts`) green: the personal SYSTEM /
+SCHEMA / request body are untouched.
