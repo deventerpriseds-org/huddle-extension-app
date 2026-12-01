@@ -1,3 +1,4 @@
+- [ ] 2026-11-30 Owner: "The priority module doesn't have an option to move a this week started item to the top. I can only keep clicking move up" -> Priorities widget This Week ⋮ menu gains "Move to top" (from row 3 down; Move up/down unchanged). lib/tasks/band-move.ts + scripts/band-move.test.ts 11/11, 2 mutations FIRED (controlled). OPEN: merge -> deploy -> owner confirms live. ACT:priorities-move-to-top
 - [ ] 2026-11-16 Owner tuning batch ("about 3 of 5 forwarded emails lost the forwarded part ... handle now along with anything
       else noticed besides the meetings action items"): branch claude_correspondence-tuning-fixes -- forwarded part stored
       (EmailContent.forwarded) + back-fill refill, proposals-preview defaults, DB firewall rule really created/removed,
@@ -5600,3 +5601,15 @@ tagged as action needed category" (old-category recovery dropped).
 
 - [ ] ACT:trinnex-intake | 2026-11-30 owner: Trinnex RAG empty, Iris says no access, Open Meetings goes to Actions; prototype triage flow for RAG | prototype delivered PR #307 (docs/trinnex/prototype/rag-intake.html), awaiting owner go/skip | evidence: azure-pg-query run 46431912102
 - [ ] ACT:trinnex-intake (round 2) | 2026-11-30 owner: separate speaker tagging from action owners; load speaker-independent content first | measured 5/203 voices self-introduce (azure-pg-query 46438998464); prototype v2 a1683e7f: load first, "Name voices" optional lane | awaiting owner go
+## ACT:teams-links-to-library -- Teams chat file links + attachments visible in the Trinnex Library (2026-12-01) -- owner chose A (then B when the flow is done); SHIPPING
+**Asked for:** owner "I need all links and attachments from the teams chat file to be available in the trinnex library view".
+- Fact finding (no code yet): teams-log.ts rewrites every URL to "[link]" and never keeps `attachments`, so neither reaches the ledger or the Library (Library = manual uploads only, trinnex.library_items).
+- Live count (azure-pg-query run 46544097255): 814 Teams msgs / 70 chats (2026-11-09..11-30); 26 with a link in text; 25 with no text (file-only or image). Text+file messages are not countable from the ledger -> lower bound.
+- Constraint: the Trinnex tenant refused Huddle's Graph app (memory.md L4226), so attachment BYTES are only reachable if the owner's Power Automate flow copies them into the EDS OneDrive.
+- Unverified: whether the flow writes `attachments` (name/contentUrl) at all -- no real sample in repo.
+- Owner 2026-12-01: "go with A, then B when the automate is finished"; mid-turn: "you'll also need a router-like grouper to keep the files binned dynamically".
+- Built (PR #308): teams-links.ts extractor (attachments + body links, text/[link] rule + content hash untouched -- TW4); ingest pass saves to trinnex.teams_links (non-fatal, TL-P1..P4); Library "From Teams" section (Files/Links + bin chips + Move-to); grouper binTeamsLinks extends suggestCategory (owner override > roster words > hint > chat affinity(min 2) > General), computed per load = dynamic; backfill teams_links_only mode.
+- Tests: teams-links 27/27, trinnex-library 23/23, correspondence-ingest 200/200, tsc 0, vite build 0. Mutation: m1-m5 + g1-g3 all FIRED (control EQUIVALENT).
+- Ground truth (dry runs, counts only): 46549516680/46550335883 -> 201 Teams file versions, 814 msgs, 96 distinct URLs (27 files, 69 links). Bins 46552257411: roster 0 categories, hint 17, chat 0, General 79.
+- [ ] B (searchable file contents): waits on the owner's Power Automate step copying attachments into the EDS OneDrive.
+- LIVE 2026-12-01: PR #308 squash 5428385d, deploy-swa 46553114128 success; history backfill teams_links_only APPLY run 46553410287 (201 versions); DB check 46554158647: 103 rows / 96 URLs (28 file) / 1 owner / 2026-11-09..11-30. UI UAT (count-only trinnex-checks.mjs) 23/23 at 1000x680 (46554631951) and 390x844 (46554642619). NOT yet owner-confirmed.

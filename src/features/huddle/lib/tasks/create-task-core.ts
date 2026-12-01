@@ -561,3 +561,63 @@ export function journeyCreateContext(text: unknown, max = 1500): string | undefi
   if (!t) return undefined;
   return t.length > max ? t.slice(0, max) : t;
 }
+
+// ── Optional `priority` flag on the create tools (owner 2026-11-30) ─────────────────────────────
+//
+// WHY: at 00:11 ET on 11-30 the owner texted Iris "My priorities include booking my flights to
+// Boston, ..." and Iris replied "these ten priorities were added". The only write it made was
+// create_huddle_tasks, which had NO way to star a task, so all ten landed in Backlog with
+// is_priority=false (journey public.tasks, read 2026-12-01) and the 12:15 schedule rebuild placed
+// the OLDER stars instead: "the priorities i provided iris ... didnt take precedence". The flag
+// stars every task the create call names -- the ones it created AND an existing open task it
+// skipped as a duplicate -- through journey's own `set_priority_rank`, the same write the This
+// Week "push" uses (push.server.ts star()). No flag = creation exactly as before.
+
+/** Ids of the tasks a create_huddle_task / create_huddle_tasks RESULT names: created rows
+ *  (`task_id`, `tasks[].id`) and duplicates matched to an existing open task (`skipped[].task_id`).
+ *  Pure, de-duplicated, order kept. A failed result names nothing. */
+export function priorityStarTargets(result: unknown): string[] {
+  const r = (result ?? {}) as {
+    ok?: unknown;
+    task_id?: unknown;
+    tasks?: unknown;
+    skipped?: unknown;
+  };
+  if (r.ok !== true) return [];
+  const out: string[] = [];
+  const add = (v: unknown) => {
+    if (typeof v === "string" && v.trim() && !out.includes(v)) out.push(v);
+  };
+  add(r.task_id);
+  if (Array.isArray(r.tasks)) for (const t of r.tasks) add((t as { id?: unknown } | null)?.id);
+  if (Array.isArray(r.skipped)) for (const s of r.skipped) add((s as { task_id?: unknown } | null)?.task_id);
+  return out;
+}
+
+/** Star each id in journey (is_priority=true at the This Week push rank). Never throws; reports
+ *  exactly which ids were starred and which journey refused, so the reply can be truthful. */
+export async function starTasksAsPriority(
+  caller: TaskCaller,
+  taskIds: readonly string[],
+): Promise<{ starred: string[]; failed: Array<{ id: string; error: string }> }> {
+  const starred: string[] = [];
+  const failed: Array<{ id: string; error: string }> = [];
+  if (!taskIds.length) return { starred, failed };
+  const { invokeJourneyTool } = await import("../journey/proxy.functions");
+  const { PUSH_RANK } = await import("./push.server");
+  for (const id of taskIds) {
+    try {
+      const r = await invokeJourneyTool({
+        toolName: "set_priority_rank",
+        args: { task_id: id, rank: PUSH_RANK },
+        caller,
+        context: { source: "huddle" },
+      });
+      if (r.ok) starred.push(id);
+      else failed.push({ id, error: r.error ?? "journey rejected the star" });
+    } catch (err) {
+      failed.push({ id, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return { starred, failed };
+}

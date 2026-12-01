@@ -34,6 +34,8 @@ import { firefliesTranscriptItem, planForwardRefill, sentSourceItems, teamsSourc
 import type { ObserveResult, SourceItem, StoredForwardFlags } from "../src/features/huddle/lib/correspondence/source-item";
 import { feedRecordBody, htmlToText, parseFeedsConfig } from "../src/features/huddle/lib/external-feeds/onedrive-feed";
 import { parseTeamsLog } from "../src/features/huddle/lib/external-feeds/teams-log";
+import { listLibrary, saveTeamsLinks } from "../src/features/huddle/lib/trinnex/library.server";
+import { binTeamsLinks } from "../src/features/huddle/lib/trinnex/library-core";
 
 const token = process.env.TOKEN ?? "";
 const base = parseFeedsConfig(process.env.HUDDLE_ONEDRIVE_FEEDS);
@@ -46,6 +48,10 @@ const apply = process.env.BACKFILL_APPLY === "1";
 // The first-enable guard (notBeforeUtc) exists to stop a backlog flood of ALERTS; the back-fill only stores, so it
 // reads from Monday regardless. Nothing here announces anything.
 const cfg = { ...base, notBeforeUtc: since };
+// 2026-12-01 (Teams links -> Trinnex Library): `1` = ONLY save the Teams attachments + links found in every saved
+// version of the Teams file into trinnex.teams_links (dry run counts them), then stop. No ledger, email, Sent Items,
+// Fireflies or label work runs in this mode, so it is safe to repeat.
+const teamsLinksOnly = process.env.BACKFILL_TEAMS_LINKS_ONLY === "1";
 const owner = cfg.ownerLogins[0];
 if (!owner) {
   console.log("backfill: no owner login in the config");
@@ -132,6 +138,41 @@ const store = async (source: Exclude<Src, "transcript">, items: SourceItem[]) =>
   }
 };
 
+if (teamsLinksOnly) {
+  const urls = new Map<string, "file" | "link">();
+  let vers = 0;
+  let saved = 0;
+  const lastParsed: import("../src/features/huddle/lib/correspondence/source-item").TeamsMessage[][] = [];
+  if (cfg.teams.enabled) {
+    for (const v of await versions(cfg.teams.path)) {
+      vers++;
+      const parsed = parseTeamsLog(v.text, cfg);
+      if (parsed.rejected) {
+        console.log(`teams version ${v.at}: rejected ${parsed.rejected}`);
+        continue;
+      }
+      const withLinks = parsed.messages.filter((m) => m.links?.length);
+      lastParsed.push(withLinks);
+      const n = withLinks.reduce((a, m) => a + (m.links?.length ?? 0), 0);
+      for (const m of withLinks) for (const l of m.links ?? []) urls.set(l.url, l.kind);
+      console.log(`teams version ${v.at}: messages ${parsed.messages.length} | with links ${withLinks.length} | links ${n}`);
+      if (apply && withLinks.length) saved += await saveTeamsLinks(owner, withLinks);
+    }
+  }
+  // How the router-like grouper would bin them against the owner's CURRENT Library categories (counts only: bin names
+  // are not printed in this public log -- B1 is the largest bin).
+  const latest = new Map<string, { url: string; name: string | null; chatName: string | null }>();
+  for (const v of lastParsed) for (const m of v) for (const l of m.links ?? []) latest.set(l.url, { url: l.url, name: l.name, chatName: m.chatName ?? null });
+  const roster = await listLibrary(owner).then((x) => x.categories).catch(() => [] as string[]);
+  const binned = binTeamsLinks([...latest.values()], roster);
+  const by = (k: string) => binned.filter((b) => b.binnedBy === k).length;
+  const sizes = [...binned.reduce((m, b) => m.set(b.category, (m.get(b.category) ?? 0) + 1), new Map<string, number>()).entries()]
+    .filter(([c]) => c !== "General").map(([, n]) => n).sort((a, b) => b - a);
+  console.log(`teams-links bins: roster ${roster.length} categories | binned by words ${by("words")}, hint ${by("hint")}, chat ${by("chat")}, general ${by("general")} | non-General bin sizes [${sizes.join(",")}]`);
+  console.log(`teams-links ${apply ? "APPLIED" : "DRY RUN"} since ${since}: versions ${vers}, distinct urls ${urls.size} (files ${[...urls.values()].filter((k) => k === "file").length}), rows written ${saved}`);
+  process.exit(0);
+}
+
 for (const v of await versions(cfg.email.path)) {
   totals.email.versions++;
   const records = snapshotRecords(v.text);
@@ -152,6 +193,9 @@ if (cfg.teams.enabled) {
     const items = parsed.messages.map((m) => teamsSourceItem(m, { path: cfg.teams.path, etag: `version:${v.id}` }));
     console.log(`teams version ${v.at}: lines ${parsed.lines} | messages ${items.length}`);
     await store("teams", items);
+    // 2026-12-01: a full apply also fills the Trinnex Library's Teams links (idempotent upsert).
+    const withLinks = parsed.messages.filter((m) => m.links?.length);
+    if (apply && withLinks.length) await saveTeamsLinks(owner, withLinks);
   }
 }
 

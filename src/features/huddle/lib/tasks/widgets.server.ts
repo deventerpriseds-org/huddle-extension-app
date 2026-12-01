@@ -54,6 +54,9 @@ export interface WidgetTaskRow {
   isToday: boolean;
   /** Set on a This Week row that a category/topic PUSH starred: that node's name, shown as "via …". */
   pushedVia?: string | null;
+  /** Local `YYYY-MM-DD` of `dueDate` in the user's timezone (the raw timestamp can fall on the next
+   *  UTC day). Drives the "Due Wed Dec 3" label in the Schedule tab's Due this week group. */
+  dueKey?: string | null;
 }
 
 /** The SCHEDULE widget's payload — the three sections in the spec, top to bottom. */
@@ -82,6 +85,16 @@ export interface ScheduleWidgetData {
    * never rendered twice in one widget.
    */
   upNext: WidgetTaskRow[];
+  /**
+   * "★ This Week" (owner 2026-11-30, option A): EXACTLY the Priorities tab's band -- every open,
+   * unparked starred task, in the user's This Week order (`buildPrioritiesBand`). Not de-duped
+   * against Today/Doing, so the two tabs always show the same starred list. OPTIONAL so a widget
+   * snapshot saved in an older chat message still renders from `upNext`.
+   */
+  thisWeek?: WidgetTaskRow[];
+  /** "Due this week": the NON-starred rows of `upNext` (due inside the week, not in Today/Doing).
+   *  No star; each shows its due day. OPTIONAL for the same snapshot reason. */
+  dueThisWeek?: WidgetTaskRow[];
   /**
    * `TODAY'S SCHEDULE` as the owner sees it since 2026-11-10: meetings + classes + today's tasks,
    * merged, de-duplicated and time-ordered (day-schedule.server.ts). OPTIONAL so a widget snapshot
@@ -375,6 +388,7 @@ export function toWidgetRow(row: BoardTaskRow, timeZone: string, todayKey: strin
     tags: row.tags ?? [],
     assignedAgent: row.assigned_agent ?? null,
     isToday: (isScheduled && startKey === todayKey) || dueKey === todayKey,
+    dueKey: dueKey ?? null,
   };
 }
 
@@ -420,7 +434,12 @@ export function buildScheduleSections(
   rows: BoardTaskRow[],
   timeZone: string,
   nowMs: number,
-): Pick<ScheduleWidgetData, "todayKey" | "weekStartKey" | "weekEndKey" | "todaySchedule" | "currentlyDoing" | "upNext"> {
+  /** The user's sparse This Week pin list (`getWeekOrder`), so "★ This Week" matches the Priorities tab. */
+  weekOrder: readonly string[] = [],
+): Pick<
+  ScheduleWidgetData,
+  "todayKey" | "weekStartKey" | "weekEndKey" | "todaySchedule" | "currentlyDoing" | "upNext" | "thisWeek" | "dueThisWeek"
+> {
   const tz = safeTimeZone(timeZone);
   const todayKey = localDateKey(nowMs, tz) ?? new Date(nowMs).toISOString().slice(0, 10);
   const { weekStartKey, weekEndKey } = weekBounds(todayKey);
@@ -449,7 +468,12 @@ export function buildScheduleSections(
     })
     .sort(byPriorityThenDue);
 
-  return { todayKey, weekStartKey, weekEndKey, todaySchedule, currentlyDoing, upNext };
+  // Option A split (owner 2026-11-30): starred = the Priorities tab's band verbatim; the rest of
+  // upNext is "due this week" and carries no star.
+  const thisWeek = buildPrioritiesBand(rows, tz, nowMs, weekOrder);
+  const dueThisWeek = upNext.filter((r) => !(r.isPriority || r.priorityRank !== null));
+
+  return { todayKey, weekStartKey, weekEndKey, todaySchedule, currentlyDoing, upNext, thisWeek, dueThisWeek };
 }
 
 /**

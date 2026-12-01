@@ -12,6 +12,9 @@
   metadata relabel, no re-embed. No relabel function exists yet. Prototype v2: meetings auto-load as Speaker N; "Name voices" is a
   separate optional lane; action-item owners a third lane.
 
+## Priorities widget: "Move to top" in the This Week menu (2026-11-30, NOT owner-confirmed live) -- ACT:priorities-move-to-top
+Additive: one more ⋮ item on This Week rows of the LIVE Priorities widget (JourneyWidgets.tsx PriorityRow), shown when the row is 3rd or lower (row 2's Move up already does it). Reorder math is now the pure `moveInBand` (lib/tasks/band-move.ts); it still writes the full id list through `reorderWidgetBand` -> tasks.week_order, same as Move up/down. Test: `bun scripts/band-move.test.ts`.
+
 ## Label auto-task: waits for the AI to-do + email details on the task (2026-11-30, #305 MERGED 37171c57, deploy 46424397431 SUCCESS, UAT 46424715902 54/54, live: 3/3 open tasks got the block at 13:04; NOT owner-confirmed live) -- ACT:actions-label-task-details
 - Owner: the labelled email's task must carry the AI-pulled to-do AND the email details. Root cause measured: the label pass
   ran BEFORE classify in each heartbeat, so tasks were titled from the subject and journey's parser wrote a generic description.
@@ -4258,3 +4261,5 @@ here as fact three times before being checked.)
   is URGENT -> bell + Iris chat (dm-iris-chase, push) + self-email, once per incident (feed-staleness 'incomplete'
   state reads chat.external_feed_state.last_status; email/sent only). Container restarted 3x in ~30 min and killed
   verifier loop 5 twice -- commit+push per step.
+
+- 2026-12-01 Teams links -> Trinnex Library (ACT:teams-links-to-library): the Teams file is REPLACED by each flow run (backfill workflow notes) but the newest version already held all 814 msgs on 2026-12-01; history across versions is read by correspondence-backfill.yml `teams_links_only=true` (links only, no ledger work). Attachments arrive as Graph `attachments[]` {contentType:"reference", contentUrl, name} -- 27 file URLs proven by dry run. Files can't be fetched by Huddle (Trinnex tenant refuses the Graph app) -> rows open in Teams/SharePoint. Grouper = binTeamsLinks in library-core (extends suggestCategory; roster = Library categories; no stored bins except owner Move-to in teams_links.category_override).
