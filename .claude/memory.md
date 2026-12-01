@@ -29,6 +29,12 @@
   passage. NOT stored: summaries, decisions/action-item lists (those live in the proposals queue), email/Teams text.
   GAP: facts use the PERSONAL extractor prompt (triples.server.ts SYSTEM: "people, preferences, ownership, allergies, roles,
   commitments"), not tuned for work decisions/deadlines/numbers/risks. Owner asked 12-01 "what did we set it up to store".
+## Schedule This Week split, Move to bottom, Iris stars named priorities (2026-11-30, #309 MERGED 08d87171, deploy-swa 46553568333 SUCCESS, UAT 46554560402 10/10 at 390x844; NOT owner-confirmed live) -- ACT:schedule-split-move-bottom
+- Schedule tab Up next: "★ This Week" = buildPrioritiesBand verbatim (same rows + tasks.week_order as the Priorities tab, NOT de-duped vs Today/Doing); "Due this week" = unstarred upNext rows, no star, "Due <local day>" from WidgetTaskRow.dueKey. `upNext` kept for old chat snapshots + the agent tool. Test: scripts/schedule-thisweek-split.test.ts.
+- This Week ⋮ menu: "Move to bottom" (band-move.ts "bottom"), shown up to the 3rd row from the end.
+- ROOT CAUSE of "priorities I gave Iris didn't take precedence": create_huddle_tasks had NO way to star; Iris's only write at 00:11 ET 11-30 was create_huddle_tasks (azure-pg-query 46552555427), so 10 named priorities landed in Backlog is_priority=false and the 12:15 rebuild used older stars. Fix: optional `priority: true` on create_huddle_task(s) (both OpenAI + Lovable paths) -> applyPriorityFlag -> journey set_priority_rank at PUSH_RANK for created AND matched-duplicate ids. Voice create path NOT changed. Test: scripts/create-priority-flag.test.ts.
+- Data fix: the 10 tasks starred directly in journey (is_priority=true, rank 0) at 20:40 ET 11-30, before the 05:00 UTC nightly-schedule-builder.
+- UAT at phone width reaches Modules via the bottom bar's sheet ([aria-label="Primary"] button "Modules" -> role=dialog), not the desktop popover.
 
 ## Priorities widget: "Move to top" in the This Week menu (2026-11-30, NOT owner-confirmed live) -- ACT:priorities-move-to-top
 Additive: one more ⋮ item on This Week rows of the LIVE Priorities widget (JourneyWidgets.tsx PriorityRow), shown when the row is 3rd or lower (row 2's Move up already does it). Reorder math is now the pure `moveInBand` (lib/tasks/band-move.ts); it still writes the full id list through `reorderWidgetBand` -> tasks.week_order, same as Move up/down. Test: `bun scripts/band-move.test.ts`.
