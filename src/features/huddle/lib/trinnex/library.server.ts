@@ -28,6 +28,7 @@ import {
 } from "./library-core";
 import { speakerKey } from "./names";
 import type { TeamsMessage } from "../correspondence/source-item";
+import { cleanUrl } from "../external-feeds/teams-links";
 
 export const LIBRARY_CONTAINER = "trinnex-library";
 
@@ -732,6 +733,8 @@ export async function firefliesWaiting(
 /** One Teams link/attachment as the Library shows it. */
 export interface TeamsLinkRow {
   url: string;
+  /** The Teams chat id (verifier loop 1, E5): chat affinity groups by chat, not by display name. */
+  chatId?: string | null;
   kind: "file" | "link";
   name: string | null;
   chatName: string | null;
@@ -765,7 +768,8 @@ export function teamsLinkRows(owner: string, messages: readonly TeamsMessage[]):
         m.chatName ?? null,
         m.senderName || null,
         m.fromOwner,
-        m.webUrl ?? null,
+        // Verifier loop 1 (D8): only an http(s) message link is stored -- the same rule as every other URL here.
+        cleanUrl(m.webUrl ?? null),
         m.at,
       ]);
     }
@@ -808,14 +812,24 @@ export async function saveTeamsLinks(
   return n;
 }
 
-/** Pure: one row per URL (the newest message that shared it), newest first, capped. */
+/** Pure: one row per URL (the newest message that shared it), newest first, capped. The owner's Move-to belongs to
+ *  the URL, not to one message: the newest NON-NULL override among the URL's rows is kept, so re-sharing the link in a
+ *  later message (a new row with no override) never loses the owner's choice (verifier loop 1, D4). */
 export function dedupeTeamsLinks(rows: readonly TeamsLinkRow[], limit = 2000): TeamsLinkRow[] {
   const byUrl = new Map<string, TeamsLinkRow>();
+  const override = new Map<string, { at: string; v: string }>();
   for (const r of rows) {
     const prev = byUrl.get(r.url);
     if (!prev || r.sentAt > prev.sentAt) byUrl.set(r.url, r);
+    if (r.override) {
+      const o = override.get(r.url);
+      if (!o || r.sentAt > o.at) override.set(r.url, { at: r.sentAt, v: r.override });
+    }
   }
-  return [...byUrl.values()].sort((a, b) => b.sentAt.localeCompare(a.sentAt)).slice(0, limit);
+  return [...byUrl.values()]
+    .map((r) => ({ ...r, override: override.get(r.url)?.v ?? null }))
+    .sort((a, b) => b.sentAt.localeCompare(a.sentAt))
+    .slice(0, limit);
 }
 
 /** The Library's "From Teams" list for the caller's FULL linked-address set (the ingest stores under the feed's first
@@ -824,26 +838,43 @@ export async function listTeamsLinks(owners: string[], limit = 2000): Promise<Te
   const set = [...new Set(owners.map((o) => o.trim().toLowerCase()).filter(Boolean))];
   if (!set.length) return [];
   await ensureBootstrapped();
-  const r = await getPool().query(
-    `SELECT url, kind, name, chat_name, sender_name, from_owner, message_url, sent_at, category_override
-       FROM trinnex.teams_links WHERE lower(owner_email) = ANY($1::text[])
-      ORDER BY sent_at DESC LIMIT 5000`,
-    [set],
-  );
-  return dedupeTeamsLinks(
-    r.rows.map((x: Record<string, unknown>) => ({
+  const [r, ov] = await Promise.all([
+    getPool().query(
+      `SELECT url, kind, name, chat_id, chat_name, sender_name, from_owner, message_url, sent_at, category_override
+         FROM trinnex.teams_links WHERE lower(owner_email) = ANY($1::text[])
+        ORDER BY sent_at DESC LIMIT 5000`,
+      [set],
+    ),
+    // Verifier loop 4 (obs): every owner Move-to, read separately, so a choice whose rows fall outside the newest-5000
+    // window above still applies to the URL.
+    getPool().query(
+      `SELECT url, category_override, sent_at FROM trinnex.teams_links
+        WHERE lower(owner_email) = ANY($1::text[]) AND category_override IS NOT NULL
+        ORDER BY sent_at DESC`, // newest first: dedupe keeps the first of equal dates (verifier loop 5, N2)
+      [set],
+    ),
+  ]);
+  const toRow = (x: Record<string, unknown>) => ({
       url: String(x.url),
       kind: x.kind === "file" ? ("file" as const) : ("link" as const),
       name: (x.name as string | null) ?? null,
+      chatId: (x.chat_id as string | null) ?? null,
       chatName: (x.chat_name as string | null) ?? null,
       senderName: (x.sender_name as string | null) ?? null,
       fromOwner: typeof x.from_owner === "boolean" ? x.from_owner : null,
       messageUrl: (x.message_url as string | null) ?? null,
       sentAt: new Date(x.sent_at as string).toISOString(),
       override: (x.category_override as string | null) ?? null,
-    })),
-    limit,
-  );
+  });
+  const listed = new Set(r.rows.map((x: Record<string, unknown>) => String(x.url)));
+  // Override-only rows join the de-dupe for URLs already listed; they are older than the newest share, so they never
+  // become the shown row -- they only carry the owner's choice.
+  const when = (x: Record<string, unknown>) => new Date(x.sent_at as string).getTime() || 0;
+  const overrides = [...ov.rows]
+    .sort((a: Record<string, unknown>, b: Record<string, unknown>) => when(b) - when(a)) // newest first, in code too (N2)
+    .filter((x: Record<string, unknown>) => typeof x.category_override === "string" && x.category_override !== "" && listed.has(String(x.url)))
+    .map((x: Record<string, unknown>) => ({ ...toRow({ ...x, kind: "link" }), sentAt: new Date(0).toISOString(), override: String(x.category_override) }));
+  return dedupeTeamsLinks([...r.rows.map(toRow), ...overrides], limit);
 }
 
 /** The owner's "Move to" for one URL (every row of it, across the caller's linked addresses). `category` null = back to

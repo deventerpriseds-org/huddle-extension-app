@@ -31,6 +31,16 @@ import {
   type TeamsMessage,
 } from "./source-item";
 
+/** A link save that hangs must never hold the Teams pass (the Library list is a side view). */
+export const SAVE_LINKS_TIMEOUT_MS = 20_000;
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  let t: ReturnType<typeof setTimeout> | undefined;
+  const timer = new Promise<never>((_, reject) => {
+    t = setTimeout(() => reject(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" })), ms);
+  });
+  return Promise.race([p, timer]).finally(() => clearTimeout(t));
+}
+
 export type EmailFileRead =
   | { ok: true; etag: string; path: string; records: Record<string, unknown>[] }
   | { ok: false; reason: string };
@@ -49,6 +59,8 @@ export interface PassDeps {
    *  Called after the Teams ledger write; returns rows written. A failure is reported (`linksStatus`), never fatal.
    *  Absent => links are not stored (a caller that predates it behaves exactly as before). */
   saveTeamsLinks?(owner: string, messages: TeamsMessage[]): Promise<number>;
+  /** Max wait for saveTeamsLinks before the pass moves on (verifier loop 1, C3c). Default SAVE_LINKS_TIMEOUT_MS. */
+  saveTeamsLinksTimeoutMs?: number;
   /** Every processor that exists; the pass runs only those the config switches on. */
   processors: ItemProcessor[];
   now(): number;
@@ -212,7 +224,7 @@ export async function runIngestPass(
         if (deps.saveTeamsLinks) {
           const withLinks = parsed.messages.filter((m) => m.links?.length);
           try {
-            rep.links = withLinks.length ? await deps.saveTeamsLinks(owner, withLinks) : 0;
+            rep.links = withLinks.length ? await withTimeout(deps.saveTeamsLinks(owner, withLinks), deps.saveTeamsLinksTimeoutMs ?? SAVE_LINKS_TIMEOUT_MS) : 0;
           } catch (e) {
             rep.linksStatus = `error:${errorCategory(e)}`; // the Library list is a side view: never fails the ingest
           }
