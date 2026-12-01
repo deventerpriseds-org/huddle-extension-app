@@ -318,21 +318,21 @@ t("W57 an uploaded VTT keeps the ORIGINAL label next to a mapped person, and the
   const turns = lc.turnsFromCues(
     [
       { speaker: "Speaker 1", text: "I'll own the pricing review.", start: 1 },
-      { speaker: "Speaker 2", text: "I prefer stacked bars for the board pack.", start: 5 },
-      { speaker: "Speaker 3", text: "Same person, other label.", start: 9 },
+      { speaker: "Speaker 3", text: "Same person, other label.", start: 5 },
+      { speaker: "Speaker 2", text: "I prefer stacked bars for the board pack.", start: 9 },
     ] as never,
     (x: string) => x,
     { "Speaker 1": "Pat Example", "Speaker 3": "Pat Example" },
   );
   expect(turns.map((x: any) => [x.speaker, x.speakerLabel ?? null])).toEqual([
     ["Pat Example", "Speaker 1"],
+    ["Pat Example", "Speaker 3"], // two labels mapped to one person stay two turns
     ["Speaker 2", null],
-    ["Pat Example", "Speaker 3"],
   ]);
   await mem.ingestTrinnexSource({ ownerEmail: OWNER, sourceId: "00000000-0000-4000-8000-000000000001", sourceKind: "upload", title: "Test-call.vtt", date: MEETING_DATE, category: "General", participants: [], segments: turns });
-  expect(extractCalls.map((c) => c.ctx.speakerLabel)).toEqual(["Speaker 1", "Speaker 2", "Speaker 3"]);
+  expect(extractCalls.map((c) => c.ctx.speakerLabel)).toEqual(["Speaker 1", "Speaker 3", "Speaker 2"]);
   const md = calls.filter((c) => c.sql.startsWith("INSERT INTO rag_chunks")).map((c) => (c.params![5] as any).speaker_label);
-  expect(md).toEqual(["Speaker 1", "Speaker 2", "Speaker 3"]);
+  expect(md).toEqual(["Speaker 1", "Speaker 3", "Speaker 2"]);
 });
 
 // ── Spelling table, offline half (deterministic guards with a fake model) ──────────────────────────
