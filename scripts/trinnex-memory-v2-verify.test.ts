@@ -161,6 +161,7 @@ const R2A_DROP: Array<[string, string, ReturnType<typeof fact>]> = [
   ["R2-A7 short participant name inside other words", "I'll join the joint review on Jones Street.", fact("commitment", "Jo", "will join", "the joint review")],
   ["R2-A8 participant named in ANOTHER sentence, first-person support", "Avery raised the audit. I'll draft the response letter.", fact("commitment", "Avery", "will draft", "the response letter")],
   ["R2-A9 the label in another spelling is the label; any other speaker's is a guess", "I'll draft the appendix.", fact("commitment", "Speaker 4", "will draft", "the appendix")],
+  ["R2-A16 a capitalised ordinary-word name in a VERB position", "Can you Mark the tickets as blocked for the vendor?", fact("commitment", "Mark", "will mark", "the tickets as blocked")],
 ];
 for (const [name, passage, f] of R2A_DROP) test(`${name}: dropped`, () => expect(dropped(wf.acceptWorkFact(f, s3(passage)))).toBe(true));
 const R2A_KEEP: Array<[string, string, ReturnType<typeof fact>, string?]> = [
@@ -273,6 +274,7 @@ const R2E_KEEP: Array<[string, string, ReturnType<typeof fact>]> = [
   ["R2-E6 the right office", "The Leeds office is budgeted at 50k; Manchester gets 75k.", fact("amount", "Manchester budget", "is", "75k")],
   ["R2-E7 subject words the passage never says are ignored", "We agreed 240k for the pilot, signed off by finance.", fact("amount", "Pilot budget", "is", "240k")],
   ["R2-E8 spelled-out, right phase", "Phase one is ninety thousand and phase two is sixty thousand.", fact("amount", "Phase two budget", "is", "60,000")],
+  ["R2-E9 a clause without its own number joins the next ('design and build')", "The budget for design and build is 500k, and QA gets 50k.", fact("amount", "Design budget", "is", "500k")],
 ];
 for (const [name, passage, f] of R2E_KEEP) test(`${name}: kept`, () => expect(typeof wf.acceptWorkFact(f, ctx(passage, { speakerLabel: "Speaker 1" }))).toBe("object"));
 
