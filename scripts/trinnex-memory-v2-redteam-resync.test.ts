@@ -9,7 +9,18 @@
 // EVIDENCE:      Run: bun test scripts/trinnex-memory-v2-redteam-resync.test.ts. Module mocks only; no DB.
 //                docs/qc-evidence/BUILD-trinnex-memory-v2.md "Fix round 1 (red-team)".
 // THIS REPO IS PUBLIC: invented names and content only.
-import { test, expect, mock } from "bun:test";
+import { test as bunTest, expect, mock } from "bun:test";
+
+// Failing tests also print `FAIL <name>` so scripts/mutate.sh can attribute them.
+const test = (name: string, fn: () => Promise<void> | void) =>
+  bunTest(name, async () => {
+    try {
+      await fn();
+    } catch (e) {
+      console.log(`FAIL ${name}`);
+      throw e;
+    }
+  });
 
 const SRC = `${import.meta.dir}/../src/features/huddle/lib`;
 const R = (p: string) => require.resolve(`${SRC}/${p}`);
