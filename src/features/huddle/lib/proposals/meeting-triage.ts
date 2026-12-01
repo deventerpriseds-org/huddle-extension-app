@@ -225,6 +225,10 @@ export interface TriageOutcome {
   mergedInto?: ProposalRow | null;
 }
 
+/** listMeetingQueue reads at most this many rows (oldest first). A read that returns this many may be missing the
+ *  NEWEST meetings' rows, so a copy made from it must never treat a missing row as gone (Trinnex RT-N1). */
+export const MEETING_QUEUE_LIMIT = 2000;
+
 export interface TriageStore {
   /** Insert `untriaged` rows for items not seen before for this meeting (the refs table is the memory: a
    *  skipped, delegated or merged item is never re-created). Returns the ids created and the ids already there. */

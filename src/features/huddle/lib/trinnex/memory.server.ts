@@ -71,6 +71,9 @@ export interface TrinnexIngestInput {
   /** Memory v2 (section E): the meeting's action items COPIED from the proposals queue (action-items.ts
    *  actionRecordsFor). Meetings only. Written as passages of the same source; never fact evidence. */
   actionItems?: ActionRecord[];
+  /** Fix round 1 (RT-N1): when the proposals-queue read hit its row limit, the proposal ids this meeting's read DID
+   *  see (any state). The copy then deletes only stale records whose item it saw; null/absent = a complete read. */
+  actionKnownIds?: string[] | null;
   /** Memory v2 (AC-W38): RESUME an interrupted ingest of the SAME generation instead of replacing the source: passages
    *  already stored are not embedded again, passages whose facts are done are not extracted again, an existing digest
    *  is kept. A new save is a new generation and never resumes (the worker deletes first). */
@@ -560,7 +563,7 @@ export async function ingestTrinnexSource(input: TrinnexIngestInput): Promise<Tr
   // Memory v2 section E: the meeting's action items, COPIED from the proposals queue (meetings only, AC-W56).
   let actions: TrinnexIngestResult["actions"];
   if (input.actionItems && input.sourceKind === "meeting" && chunkIds.size > 0) {
-    const a = await syncTrinnexActionItems({ ...input, ownerEmail: owner }, input.actionItems, stopped);
+    const a = await syncTrinnexActionItems({ ...input, ownerEmail: owner }, input.actionItems, stopped, { knownProposalIds: input.actionKnownIds ?? null });
     if (a === "cancelled") return cancel();
     actions = a;
   }
@@ -605,6 +608,10 @@ export async function syncTrinnexActionItems(
     Partial<Pick<TrinnexIngestInput, "sourceKind">>,
   records: readonly ActionRecord[],
   stopped: () => Promise<boolean> = async () => false,
+  /** Fix round 1 (RT-N1): null = the queue read was complete (memory becomes EXACTLY `records`). A list = the read
+   *  hit its row limit: a stale record is deleted only when its proposal id is in this list (the read saw the item,
+   *  so its change or dismissal is real); any other record is KEPT, never deleted for falling outside the window. */
+  opts: { knownProposalIds?: readonly string[] | null } = {},
 ): Promise<{ added: number; removed: number; failure: string | null } | "cancelled"> {
   if (!trinnexConfigured()) throw new TrinnexNotConfiguredError();
   const owner = ownerKey(input.ownerEmail);
@@ -612,15 +619,17 @@ export async function syncTrinnexActionItems(
   const source = trinnexSourceKey("meeting", input.sourceId);
   const pool = deps.getPool();
   const { rows } = await pool.query(
-    `SELECT id, text, metadata->>'kind' AS kind, metadata->>'at' AS at
+    `SELECT id, text, metadata->>'kind' AS kind, metadata->>'at' AS at, metadata->>'proposal_id' AS pid
        FROM rag_chunks WHERE source = $1 AND lower(metadata->>'owner_email') = $2`,
     [source, owner],
   );
-  const all = rows as Array<{ id: string; text: string; kind: string | null; at: string | null }>;
+  const all = rows as Array<{ id: string; text: string; kind: string | null; at: string | null; pid?: string | null }>;
   const passageAts = all.filter((r) => r.kind === "transcript").map((r) => r.at);
   const want = new Map(records.map((r) => [actionRecordText(r), r] as const));
   const have = all.filter((r) => r.kind === "action_item");
-  const stale = have.filter((r) => !want.has(r.text)).map((r) => r.id);
+  const known = opts.knownProposalIds ? new Set(opts.knownProposalIds) : null;
+  const stale = have.filter((r) => !want.has(r.text) && (!known || (r.pid != null && known.has(r.pid)))).map((r) => r.id);
+  const keptUnseen = known ? have.filter((r) => !want.has(r.text) && !(r.pid != null && known.has(r.pid))).length : 0;
   const keep = new Set(have.filter((r) => want.has(r.text)).map((r) => r.text));
   let removed = 0;
   if (stale.length) {
@@ -664,7 +673,9 @@ export async function syncTrinnexActionItems(
     });
     added++;
   }
-  console.info(`[trinnex] actions synced records=${want.size} added=${added} removed=${removed}${failure ? ` kind=${failure}` : ""}`);
+  console.info(
+    `[trinnex] actions synced records=${want.size} added=${added} removed=${removed}${keptUnseen ? ` kept_unseen=${keptUnseen}` : ""}${failure ? ` kind=${failure}` : ""}`,
+  );
   return { added, removed, failure };
 }
 

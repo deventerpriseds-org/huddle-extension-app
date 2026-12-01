@@ -77,7 +77,7 @@ export function createFakeTrinnexStore() {
       }
       if (s.startsWith("SELECT id, text, metadata->>'kind' AS kind, metadata->>'at' AS at")) {
         const [source, own] = params;
-        return { rows: chunks.filter((c) => c.source === source && owner(c) === own).map((c) => ({ id: c.id, text: c.text, kind: c.metadata.kind ?? null, at: c.metadata.at ?? null })) };
+        return { rows: chunks.filter((c) => c.source === source && owner(c) === own).map((c) => ({ id: c.id, text: c.text, kind: c.metadata.kind ?? null, at: c.metadata.at ?? null, pid: c.metadata.proposal_id ?? null })) };
       }
       if (s.startsWith("DELETE FROM rag_triples WHERE source_chunk_id = ANY($1::uuid[])")) {
         const ids: string[] = params[0];

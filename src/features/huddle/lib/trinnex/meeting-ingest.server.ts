@@ -49,7 +49,8 @@ export interface MeetingQueueDeps {
   markStarted(meetingId: string, generation: number): Promise<void>;
   /** A run made progress: attempts back to 0 (so a long meeting is never "failed" for being long). */
   progress(meetingId: string, generation: number): Promise<void>;
-  /** Terminal write for this generation only (a newer save wins). */
+  /** Terminal write for this generation only (a newer save wins). `actionsHash` is STORED as given: null clears it
+   *  (RT-Q1: a failed or not-yet-made copy is never "in sync"). */
   finish(meetingId: string, generation: number, state: "ingested" | "queued", error: string | null, actionsHash: string | null): Promise<void>;
   renewLease?(meetingId: string): Promise<void>;
   every?(ms: number, fn: () => void): () => void;
@@ -119,7 +120,9 @@ export async function runMeetingIngest(m: ClaimedMeeting, deps: MeetingQueueDeps
       console.info(`[trinnex-meeting-ingest] cancelled meeting=${m.meetingId}`);
       return { outcome: "cancelled" };
     }
-    await deps.finish(m.meetingId, m.generation, "ingested", memoryNotices(r), payload.actionsHash);
+    // Fix round 1 (RT-Q1): a FAILED action-item copy must not be fingerprinted as in sync, or the heartbeat re-sync
+    // (which skips a meeting whose stored fingerprint equals the queue's) would never retry it.
+    await deps.finish(m.meetingId, m.generation, "ingested", memoryNotices(r), r.actions?.failure ? null : payload.actionsHash);
     console.info(
       `[trinnex-meeting-ingest] ingested meeting=${m.meetingId} passages=${r.chunks} facts=${r.facts} digests=${r.digests ?? 0} actions=${payload.actions.length}`,
     );
@@ -190,16 +193,32 @@ async function ownerAliases(owner: string): Promise<string[]> {
   }
 }
 
-/** The owner's queue rows -> this meeting's action records + fingerprint (action-items.ts, the one copy rule). */
-async function actionsFor(meetingId: string, owners: string[], ownerEmail: string): Promise<{ actions: ActionRecord[]; actionsHash: string }> {
-  const [{ pgProposalStore }, ai, { ownerDisplayName }] = await Promise.all([
-    import("../proposals/proposals-store.server"),
-    import("./action-items"),
-    import("./meetings.server"),
-  ]);
+type QueueRows = Awaited<ReturnType<(typeof import("../proposals/proposals-store.server"))["pgProposalStore"]["listMeetingQueue"]>>;
+/** One read of the owner's proposals queue. `complete` is false when the read hit MEETING_QUEUE_LIMIT (RT-N1): the
+ *  NEWEST meetings' rows may then be missing. */
+interface QueueRead {
+  rows: QueueRows;
+  complete: boolean;
+}
+async function readQueue(owners: string[]): Promise<QueueRead> {
+  const [{ pgProposalStore }, { MEETING_QUEUE_LIMIT }] = await Promise.all([import("../proposals/proposals-store.server"), import("../proposals/meeting-triage")]);
   const rows = await pgProposalStore.listMeetingQueue(owners);
-  const actions = ai.actionRecordsFor(meetingId, rows, ownerDisplayName(ownerEmail));
-  return { actions, actionsHash: ai.actionsFingerprint(actions) };
+  const complete = rows.length < MEETING_QUEUE_LIMIT;
+  if (!complete) console.warn(`[trinnex-meeting-ingest] action queue read hit its limit rows=${rows.length}`);
+  return { rows, complete };
+}
+
+/** A queue read -> this meeting's action records + fingerprint (action-items.ts, the one copy rule), and, for an
+ *  INCOMPLETE read, the proposal ids the read saw for this meeting (RT-N1: the copy deletes nothing else). */
+async function actionsFrom(
+  meetingId: string,
+  q: QueueRead,
+  ownerEmail: string,
+): Promise<{ actions: ActionRecord[]; actionsHash: string; knownIds: string[] | null }> {
+  const [ai, { ownerDisplayName }] = await Promise.all([import("./action-items"), import("./meetings.server")]);
+  const actions = ai.actionRecordsFor(meetingId, q.rows, ownerDisplayName(ownerEmail));
+  const knownIds = q.complete ? null : q.rows.filter((r) => r.meetingId === meetingId).map((r) => r.id);
+  return { actions, actionsHash: ai.actionsFingerprint(actions), knownIds };
 }
 
 async function loadMeeting(m: ClaimedMeeting): Promise<MeetingPayload | null> {
@@ -224,7 +243,7 @@ async function loadMeeting(m: ClaimedMeeting): Promise<MeetingPayload | null> {
   const map = core.cleanSpeakerMap(row.speaker_map ?? {}, Object.keys(row.speaker_map ?? {}));
   const participants = row.participants ?? [];
   const base = row.display_title || row.title || "Untitled meeting";
-  const { actions, actionsHash } = await actionsFor(m.meetingId, owners, m.ownerEmail);
+  const { actions, actionsHash, knownIds } = await actionsFrom(m.meetingId, await readQueue(owners), m.ownerEmail);
   return {
     ingest: {
       sourceId: m.meetingId,
@@ -238,6 +257,7 @@ async function loadMeeting(m: ClaimedMeeting): Promise<MeetingPayload | null> {
       ownerEmail: m.ownerEmail,
       digest: true,
       actionItems: actions,
+      actionKnownIds: knownIds,
     },
     actions,
     actionsHash,
@@ -268,7 +288,7 @@ async function liveMeetingDeps(): Promise<MeetingQueueDeps> {
     finish: async (id, gen, state, error, hash) => {
       await p.query(
         `UPDATE chat.fireflies_meetings SET trinnex_state = $3, trinnex_error = $4,
-            trinnex_actions_hash = COALESCE($5, trinnex_actions_hash), updated_at = now()
+            trinnex_actions_hash = $5, updated_at = now()
           WHERE meeting_id = $1 AND trinnex_generation = $2`,
         [id, gen, state, error, hash],
       );
@@ -311,7 +331,9 @@ export async function processDueMeetingIngests(limit = 1): Promise<number> {
 
 /**
  * AC-W26: for ingested meetings, re-copy the action items when the proposals queue changed since the last copy (the
- * fingerprint differs). Bounded: at most `max` meetings per tick; one queue read per owner. Never throws.
+ * fingerprint differs). Fix round 1 (RT-Q3): EVERY ingested meeting is compared (nothing in the proposals lane bumps
+ * the meeting row's updated_at, so a recency window missed older meetings forever); the comparison is pure, from ONE
+ * queue read per owner. Bounded: at most `max` meetings re-copied per tick. Never throws.
  */
 export async function syncChangedMeetingActions(max = 20): Promise<number> {
   let synced = 0;
@@ -322,7 +344,7 @@ export async function syncChangedMeetingActions(max = 20): Promise<number> {
               participants, meeting_at, title_with_participants
          FROM chat.fireflies_meetings
         WHERE trinnex_state = 'ingested' AND (trinnex_lease_until IS NULL OR trinnex_lease_until < now())
-        ORDER BY updated_at DESC LIMIT 100`,
+        ORDER BY updated_at DESC`,
     );
     const rows = r.rows as Array<{ meeting_id: string; owner: string; trinnex_actions_hash: string | null; title: string | null; display_title: string | null; series: string | null; participants: string[] | null; meeting_at: Date | string | null; title_with_participants: boolean }>;
     if (!rows.length) return 0;
@@ -331,10 +353,10 @@ export async function syncChangedMeetingActions(max = 20): Promise<number> {
     const byOwner = new Map<string, typeof rows>();
     for (const row of rows) byOwner.set(String(row.owner).toLowerCase(), [...(byOwner.get(String(row.owner).toLowerCase()) ?? []), row]);
     for (const [owner, list] of byOwner) {
-      const owners = await ownerAliases(owner);
+      const q = await readQueue(await ownerAliases(owner));
       for (const row of list) {
         if (synced >= max) return synced;
-        const { actions, actionsHash } = await actionsFor(row.meeting_id, owners, owner);
+        const { actions, actionsHash, knownIds } = await actionsFrom(row.meeting_id, q, owner);
         if (actionsHash === row.trinnex_actions_hash) continue;
         const participants = row.participants ?? [];
         const res = await mem.syncTrinnexActionItems(
@@ -348,6 +370,8 @@ export async function syncChangedMeetingActions(max = 20): Promise<number> {
             participants,
           },
           actions,
+          undefined,
+          { knownProposalIds: knownIds },
         );
         if (res !== "cancelled" && !res.failure) {
           await p.query(`UPDATE chat.fireflies_meetings SET trinnex_actions_hash = $2 WHERE meeting_id = $1 AND trinnex_state = 'ingested'`, [row.meeting_id, actionsHash]);

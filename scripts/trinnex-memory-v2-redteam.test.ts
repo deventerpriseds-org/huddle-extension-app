@@ -359,3 +359,95 @@ test("RT-R1d no current map came back: the ingest-time name still filters (uncha
   const r: any = await mem.searchTrinnex({ query: "board pack", speaker: "Pat" }, OWNER);
   expect(r.results.map((x: any) => x.speaker)).toEqual(["Pat Example"]);
 });
+
+// ── RT-Q*: the queued meeting ingest and the action-item copy ───────────────────────────────────────────────────
+const W = await import(`${SRC}/trinnex/meeting-ingest.server.ts`);
+const FX = await import("./fixtures/trinnex-v2/meetings");
+const { createFakeTrinnexStore } = await import("./fixtures/trinnex-v2/fake-store");
+const MID = "ff-rt-q";
+const QSOURCE = `trinnex:meeting:${MID}`;
+
+// Moved verbatim from scripts/redteam-v2/queue.test.ts.
+test("RT-Q1 a failed action-item copy does not store the queue fingerprint (so the heartbeat re-syncs it)", async () => {
+  const finishes: Array<{ state: string; error: string | null; hash: string | null }> = [];
+  const deps: any = {
+    load: async () => ({
+      ingest: { sourceId: MID, sourceKind: "meeting", title: "Test-Sync", date: null, participants: [], segments: [], ownerEmail: OWNER },
+      actions: [{ proposalId: "prop-1" }],
+      actionsHash: "1:abc",
+    }),
+    ingest: async () => ({ chunks: 3, facts: 0, factsFailure: null, digestFailure: null, digests: 1, actions: { added: 0, removed: 2, failure: "429 insufficient_quota" } }),
+    removeMemory: async () => {},
+    isCurrent: async () => true,
+    markStarted: async () => {},
+    progress: async () => {},
+    finish: async (_id: string, _g: number, state: string, error: string | null, hash: string | null) => {
+      finishes.push({ state, error, hash });
+    },
+  };
+  const r = await W.runMeetingIngest({ meetingId: MID, ownerEmail: OWNER, generation: 1, startedGeneration: null }, deps, () => () => {});
+  expect(r.outcome).toBe("ingested");
+  expect(finishes[0].error).toContain("actions:429 insufficient_quota");
+  // The fingerprint must NOT claim the copy is in sync when it failed.
+  expect(finishes[0].hash).toBeNull();
+});
+
+test("RT-Q1b the live finish STORES the given fingerprint (null clears an old one; no COALESCE keeps a stale hash)", async () => {
+  const src = await Bun.file(`${SRC}/trinnex/meeting-ingest.server.ts`).text();
+  const finishSql = /trinnex_state = \$3, trinnex_error = \$4,\s*trinnex_actions_hash = ([^,]+),/.exec(src);
+  expect(finishSql?.[1].trim()).toBe("$5");
+  // a successful copy still stores the fingerprint
+  const finishes: Array<string | null> = [];
+  await W.runMeetingIngest(
+    { meetingId: MID, ownerEmail: OWNER, generation: 1, startedGeneration: 1 },
+    {
+      load: async () => ({ ingest: { sourceId: MID, sourceKind: "meeting", title: "Test-Sync", date: null, participants: [], segments: [], ownerEmail: OWNER }, actions: [], actionsHash: "0:ok" }),
+      ingest: async () => ({ chunks: 1, facts: 0, factsFailure: null, digestFailure: null, digests: 1, actions: { added: 0, removed: 0, failure: null } }),
+      removeMemory: async () => {},
+      isCurrent: async () => true,
+      markStarted: async () => {},
+      progress: async () => {},
+      finish: async (_i: string, _g: number, _s: string, _e: string | null, hash: string | null) => void finishes.push(hash),
+    } as never,
+    () => () => {},
+  );
+  expect(finishes).toEqual(["0:ok"]);
+});
+
+// ── RT-N1: a queue read that hit its row limit never deletes a meeting's records it could not see ────────────────
+const ai = await import(`${SRC}/trinnex/action-items.ts`);
+const qrow = (id: string, state: string, title: string, extra: Record<string, unknown> = {}) => ({ id, meetingId: MID, state, title, evidence: title, assignee: null as string | null, ...extra });
+const N1_INPUT = { sourceId: MID, sourceKind: "meeting" as const, title: "Test-Sync", date: "2026-11-12", series: null, participants: [], ownerEmail: OWNER };
+function withFakeStore() {
+  const st = createFakeTrinnexStore();
+  mem.__setTrinnexDepsForTest({
+    getPool: () => st.pool,
+    configured: () => true,
+    embed: async () => [0.1, 0.2, 0.3],
+    extractTriples: async () => ({ triples: [], failureKind: null }),
+    generateDigest: async () => ({ failureKind: "not_expected" }),
+    reportFailure: async () => {},
+  });
+  return st;
+}
+
+test("RT-N1 with an INCOMPLETE queue read, records of items the read did not see are kept; a seen item's change is applied", async () => {
+  const st = withFakeStore();
+  const before = [qrow("prop-a", "proposed", "Send the deck (01:00)"), qrow("prop-b", "proposed", "Book the room (02:00)")];
+  await mem.syncTrinnexActionItems(N1_INPUT, ai.actionRecordsFor(MID, before, "Test"));
+  expect(st.of(QSOURCE, "action_item").length).toBe(2);
+  // The truncated read saw only prop-a (now delegated); prop-b fell outside the window.
+  const seen = [qrow("prop-a", "delegated", "Send the deck (01:00)", { assignee: "Lee Sample" })];
+  const r: any = await mem.syncTrinnexActionItems(N1_INPUT, ai.actionRecordsFor(MID, seen, "Test"), undefined, { knownProposalIds: ["prop-a"] });
+  expect(r.removed).toBe(1);
+  const rows = st.of(QSOURCE, "action_item");
+  expect(rows.map((c: any) => [c.metadata.proposal_id, c.metadata.owner_label]).sort()).toEqual([["prop-a", "Lee Sample"], ["prop-b", "Test"]]);
+});
+
+test("RT-N1b a COMPLETE read still makes memory exactly the queue (a missing item is gone)", async () => {
+  const st = withFakeStore();
+  const before = [qrow("prop-a", "proposed", "Send the deck (01:00)"), qrow("prop-b", "proposed", "Book the room (02:00)")];
+  await mem.syncTrinnexActionItems(N1_INPUT, ai.actionRecordsFor(MID, before, "Test"));
+  await mem.syncTrinnexActionItems(N1_INPUT, ai.actionRecordsFor(MID, before.slice(0, 1), "Test"), undefined, { knownProposalIds: null });
+  expect(st.of(QSOURCE, "action_item").map((c: any) => c.metadata.proposal_id)).toEqual(["prop-a"]);
+});

@@ -27,35 +27,6 @@ const OWNER = "test-owner@example.com";
 const MID = "ff-rt-q";
 const SOURCE = `trinnex:meeting:${MID}`;
 
-// ── RT-Q1 (AC-W24 / AC-W26): an action-item copy that FAILED is recorded as done ──────────────────────────────────
-// runMeetingIngest finishes with payload.actionsHash even when r.actions.failure is set (meeting-ingest.server.ts:122),
-// and syncChangedMeetingActions skips a meeting whose stored hash equals the queue's (meeting-ingest.server.ts:338).
-// So the records that were not written (and the stale ones already deleted) are never re-copied: memory holds fewer
-// action items than the queue until the queue happens to change again.
-test("RT-Q1 a failed action-item copy does not store the queue fingerprint (so the heartbeat re-syncs it)", async () => {
-  const finishes: Array<{ state: string; error: string | null; hash: string | null }> = [];
-  const deps: any = {
-    load: async () => ({
-      ingest: { sourceId: MID, sourceKind: "meeting", title: "Test-Sync", date: null, participants: [], segments: [], ownerEmail: OWNER },
-      actions: [{ proposalId: "prop-1" }],
-      actionsHash: "1:abc",
-    }),
-    ingest: async () => ({ chunks: 3, facts: 0, factsFailure: null, digestFailure: null, digests: 1, actions: { added: 0, removed: 2, failure: "429 insufficient_quota" } }),
-    removeMemory: async () => {},
-    isCurrent: async () => true,
-    markStarted: async () => {},
-    progress: async () => {},
-    finish: async (_id: string, _g: number, state: string, error: string | null, hash: string | null) => {
-      finishes.push({ state, error, hash });
-    },
-  };
-  const r = await W.runMeetingIngest({ meetingId: MID, ownerEmail: OWNER, generation: 1, startedGeneration: null }, deps, () => () => {});
-  expect(r.outcome).toBe("ingested");
-  expect(finishes[0].error).toContain("actions:429 insufficient_quota");
-  // The fingerprint must NOT claim the copy is in sync when it failed.
-  expect(finishes[0].hash).toBeNull();
-});
-
 // ── RT-Q2 (AC-W38 / AC-W44): the digest step is NOT resumable ───────────────────────────────────────────────────────
 // Every passage/fact step checkpoints, but the digest is one call over the whole transcript (DIGEST_TIMEOUT_MS = 120 s,
 // memory.server.ts:176). A run that only re-reaches the digest makes no progress() call (memory.server.ts:543-552), so
