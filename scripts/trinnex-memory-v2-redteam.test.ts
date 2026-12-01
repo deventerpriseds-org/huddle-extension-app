@@ -193,7 +193,7 @@ test("RT-G-neg work vocabulary is not a personal detail (RT-G7 widening)", () =>
     "medical device customers",
   ])
     expect(wf.PERSONAL_DETAIL_RE.test(s)).toBe(false);
-  for (const s of ["her partner", "my daughter", "their parents", "out sick", "his medications", "a doctor's appointment"])
+  for (const s of ["her partner", "my daughter", "their parents", "out sick", "his medications", "a doctor's appointment", "his wife is travelling"])
     expect(wf.PERSONAL_DETAIL_RE.test(s)).toBe(true);
 });
 

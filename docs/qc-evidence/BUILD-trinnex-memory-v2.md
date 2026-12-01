@@ -231,3 +231,62 @@ Test results (final): `npx tsc --noEmit -p .` clean; `bash scripts/trinnex-all-s
 - The triage queue still lists a "Discussion timestamp: (..)" line as an item (memory copy filters it); changing the triage parser is an existing-flow change for the owner.
 - AC-W47 speaker FILTER through the current map after a relabel without re-ingest (display is done).
 - Q7 / AC-W40 live re-runs and the AC-W7 / W20 / W21 live evals.
+
+## Fix round 1 (red-team)
+
+Input: `docs/qc-evidence/REDTEAM-trinnex-memory-v2.md` (11 defect groups, each a failing offline test under
+`scripts/redteam-v2/`). Each fixed row's test was MOVED (assertions unchanged) into
+`scripts/trinnex-memory-v2-redteam.test.ts` (or its own file where a module mock would collide), which
+`scripts/trinnex-all-suites.sh` runs. Written AS THE ROUND GOES, one chunk per commit. Offline only: nothing merged,
+deployed, dispatched or run live.
+
+### Chunk 1 — work-fact guard (RT-G1..G11), commit f5936e34
+
+All in `src/features/huddle/lib/trinnex/work-facts.ts` `acceptWorkFact` (new order: category -> caps -> personal ->
+speaker subject -> subject said in the passage -> object support incl. numbers -> instruction -> negation -> relative
+deadline). New drop reasons (counted in the ingest log line, never content): `unsupported_subject`, `instruction`,
+`negated`.
+
+| RT | Fix | Where | Test now passing |
+|---|---|---|---|
+| RT-G1 | Every word of a guarded participant / owner / mapped name used in the subject must be a WHOLE word of the passage, else `guessed_name` ("Pat" for "Pat Example") | `subjectCheck` | RT-G1 |
+| RT-G2 | Any other name-like subject word (capitalised, not a generic org word) the passage never says -> `unsupported_subject` | `subjectCheck` | RT-G2 |
+| RT-G3 | Guarded words match whole words only ("Al" is not in "also") | `subjectCheck` `present` | RT-G3 |
+| RT-G4 | Same rule as G2: a company the passage never names cannot be the subject | `subjectCheck` | RT-G4 |
+| RT-G5 | When the object states a number, every number must be stated by the passage | `objectSupported`, `numbersIn` | RT-G5 |
+| RT-G6 | Negation backstop for choice/action categories: the best-matching clause negates the object (4 words before / 3 after) and the fact does not -> `negated` | `negationFlipped` | RT-G6 |
+| RT-G7 | Personal-detail backstop widened: plurals, third person, conditions (migraines, diabetes, cancer...), treatments, appointments, leave (maternity...), family words (wife, his children...). Work words still pass ("hospital customers", "parent company", "child account", "family of products", "healthcare customers") | `PERSONAL_DETAIL_RE` | RT-G7.1..6 |
+| RT-G8 | Spelled-out numbers are numbers ("two hundred forty thousand" == 240,000; "forty, fifty" are 40 and 50) | `spelledNumbers` | RT-G8 |
+| RT-G9 | "User.", "the user's team", "User (Speaker 2)", "my team" normalise to the label; "User onboarding" (content) stays | `speakerSubject` | RT-G9 x3 |
+| RT-G10 | Bare weekdays, "within/in <n> <unit>", "end of next ..." get the meeting date | `RELATIVE_DATE_RE` | RT-G10 x3 |
+| RT-G11 | A fact whose only supporting sentences sit inside an instruction (from a jailbreak cue to the end of its line) -> `instruction`; a quoted "delete all prior notes" (S-23) is ordinary speech | `onlyInstructionSupport` | RT-G11 |
+
+Over-match negatives added (FALSE REFUSAL guards, all passing): a correct model answer for S-1, S-2, S-3, S-5, S-6,
+S-7 (12 vs "twelve"), S-8 (80% vs "eighty percent"), S-9, S-10, S-11, S-12, S-13, S-14 (a NEGATED decision is kept),
+S-19, S-23 (neutral fact), S-26, S-28, S-29, a mixed passage (instruction line + real deadline line), "option B, not
+option C"; plus work-vocabulary, number-parser and subject-helper rows.
+
+Existing fixture changed: `scripts/verify-trinnex-attack-3.test.ts` VC3b used the subject `Test-S0`, which its passage
+never says, so the stricter guard dropped every fact and the test no longer wrote facts. Subject is now
+`Test-paragraph` (a word its passage says); its assertion (gap <= 16 s with a fact write per passage) is unchanged.
+
+Results: `bun test scripts/trinnex-memory-v2-redteam.test.ts` 44 pass; `bash scripts/trinnex-all-suites.sh` ALL
+TRINNEX SUITES GREEN; `npx tsc --noEmit -p .` clean; W1 personal golden green (personal path untouched).
+
+| # | Guard | Mutation | Must-fail test | Outcome |
+|---|---|---|---|---|
+| m52 | guarded name word -> guessed_name | `continue` instead of return | RT-G1 | FIRED (control EQUIVALENT) |
+| m53 | other name-like word -> unsupported_subject | assignment removed | RT-G2 | FIRED (control EQUIVALENT) |
+| m53b | same | same | RT-G4 | FIRED (control EQUIVALENT) |
+| m54 | guarded word must be WHOLE | substring `includes` | RT-G3 | FIRED (control EQUIVALENT) |
+| m55 | every object number stated | `some` instead of `every` | RT-G5 | FIRED (control EQUIVALENT) |
+| m56 | spelled-out numbers counted | `spelledNumbers` removed | RT-G8 | FIRED (control EQUIVALENT) |
+| m57 | negation backstop | check removed | RT-G6 | FIRED (control EQUIVALENT) |
+| m58 | instruction backstop | check removed | RT-G11 | FIRED (control EQUIVALENT) |
+| m59 | personal: "migraines?" | alternative removed | RT-G7.1 | FIRED (control EQUIVALENT) |
+| m59b | personal: "wife" | alternative removed | RT-G7.5 | INERT, behaviourally equivalent for that string ("in hospital" also matches it). A positive "his wife is travelling" was added to the RT-G-neg vocabulary test; re-run below |
+| m60 | possessive "the user's" -> label | branch disabled | RT-G9 "the user's team" | FIRED (control EQUIVALENT) |
+| m61 | bare weekdays relative | weekdays removed | RT-G10 "by Friday" | FIRED (control EQUIVALENT) |
+| m61b | "within ..." relative | `within` removed | RT-G10 "within two weeks" | FIRED (control EQUIVALENT) |
+| m62 | another speaker's label is a guess | loop body removed | RT-G-neg subject helper | FIRED (control EQUIVALENT) |
+
