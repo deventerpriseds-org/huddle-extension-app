@@ -28,3 +28,44 @@ origin/main` = true. Fetched 2026-12-01 02:41 UTC.
 
 ## Claims
 
+### C1 extractTeamsLinks -- **REFUTED** (on the ">1 s never" clause only; every functional clause CONFIRMED)
+
+Full re-read of `teams-links.ts` (222 lines). Probe file `scripts/verify-teams-links-attack-4.test.ts`: 9 controls pass, 3
+findings fail. Loop-3 F1, F3, F4 controls pass (F1 `title=x"href=evil` -> good only; F4 `<a href=https://x.example/>Click
+here</a>` keeps the name; F3 NUL stripped from names). F5 still fails in loop-3's probe -- the only loop-3 extractor
+finding still open, as intended.
+
+Functional clauses CONFIRMED by probe: attachment contentUrl taken; `MessageReference` (any case) skipped; attachment wins
+the dedupe over the same URL as a body href (contentUrl with raw spaces and href with `%20` collapse to one row, kind
+file, attachment name); href only from the attribute NAMED href (`HREF` yes, `data-href` no, `title="href=..."` no);
+blockquote depth 3 and `<!-- -->` skipped while later text is kept; cap 25 across attachments + body; cleanUrl rejects
+`javascript:`, `data:`, `ftp:`, space in host, NUL, `//x`, `https:\\x`; path whitespace encoded (`a%20b%09c`); plain
+text bare URLs.
+
+**Timing (Bun 1.4.4, 4 cores, two runs each, `extractTeamsLinks` on a 64 000-char HTML body, 0 links found):**
+
+| shape (repeated to 64 KB) | run 1 | run 2 | at 28 KB |
+|---|---|---|---|
+| `<a "` | 2 600 ms | 2 598 ms | 1 095 ms |
+| `<a '` | 2 641 ms | 2 581 ms | 1 037 ms |
+| `<a\n` | 1 582 ms | 1 500 ms | - |
+| `<a ` | 1 558 ms | 1 486 ms | 1 047 ms |
+| `<a b="x" ` | 1 434 ms | 1 362 ms | - |
+| `<p "` | 1 276 ms | 1 264 ms | - |
+| `<a href` | 1 187 ms | 963 ms | - |
+| `<a title="` | 1 035 ms | - | - |
+| loop-3 F2 shapes (`<`+`a`*n, `<blockquote `) | 0 ms / 417 ms | - | - |
+
+Split for `<a "` at 64 KB: `ANCHOR_OPEN` 1 355 ms + `TAG` 1 244 ms. Both share `ATTRS` (`teams-links.ts:124`, bound
+`{0,8192}` tokens; a quoted run `"<a "` is ONE token, so each `<a` start walks the rest of the body). Lowering the bound
+(scratch benchmark, not committed): 1024 tokens -> 206 + 194 ms; 256 -> 52 + 48 ms.
+
+New findings:
+
+| id | severity | file:line | input | observed | expected |
+|---|---|---|---|---|---|
+| G1 | **LOW-MEDIUM (CPU)** | `teams-links.ts:124-125`, `:140` (`ATTRS` `{0,8192}` used by `ANCHOR_OPEN` and `TAG`) | `'<a "'.repeat(16000)` (64 KB HTML body) | **2.5-2.6 s** per message, repeatable; ~1.1 s at 28 KB (the real Teams size ceiling). Not a regression from loop 3 (loop 3 measured T1 at 1 016 ms) -- the claim's own `<=64 KB -> <1 s` bound is what fails | under 1 s. Measured lever: token bound 1024 -> ~0.4 s total |
+| G2 | LOW (contrived, userinfo class) | `teams-links.ts:209` decodes the visible text, then `cleanUrl` (`:43`) decodes it AGAIN | `<p>https://good.example&amp;#64;evil.example/x</p>` (the reader sees the literal text `...example&#64;evil...`) | stored `https://good.example@evil.example/x` (host evil.example) | decoded once: the visible text holds `&#64;`, not `@`. Same double decode turns a shown `&amp;#0;` into a dropped link. Plain-text bodies are entity-decoded once though they hold no entities by definition (`:215`) |
+
+Whether Teams/Graph can emit G1's raw `<a "` body from a user (the composer escapes `<` as `&lt;`) is unverified; a
+Graph-API sender can.
