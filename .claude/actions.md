@@ -5610,3 +5610,4 @@ tagged as action needed category" (old-category recovery dropped).
 - Tests: teams-links 27/27, trinnex-library 23/23, correspondence-ingest 200/200, tsc 0, vite build 0. Mutation: m1-m5 + g1-g3 all FIRED (control EQUIVALENT).
 - Ground truth (dry runs, counts only): 46549516680/46550335883 -> 201 Teams file versions, 814 msgs, 96 distinct URLs (27 files, 69 links). Bins 46552257411: roster 0 categories, hint 17, chat 0, General 79.
 - [ ] B (searchable file contents): waits on the owner's Power Automate step copying attachments into the EDS OneDrive.
+- LIVE 2026-12-01: PR #308 squash 5428385d, deploy-swa 46553114128 success; history backfill teams_links_only APPLY run 46553410287 (201 versions); DB check 46554158647: 103 rows / 96 URLs (28 file) / 1 owner / 2026-11-09..11-30. UI UAT (count-only trinnex-checks.mjs) 23/23 at 1000x680 (46554631951) and 390x844 (46554642619). NOT yet owner-confirmed.
