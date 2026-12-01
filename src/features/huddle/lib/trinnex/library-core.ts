@@ -383,3 +383,35 @@ export function turnsFromCues(
   }
   return out;
 }
+
+// --- Teams links (2026-12-01, owner option A: Teams chat links + attachments in the Library) -----------------------
+
+/** Pure: what a Teams link row shows as its title. The attachment / link text when there is one, else the URL's host
+ *  plus its last path segment (decoded), so a bare SharePoint or web URL still reads as something. */
+export function teamsLinkLabel(url: string, name: string | null | undefined): string {
+  const n = String(name ?? "").trim();
+  if (n) return n;
+  try {
+    const u = new URL(url);
+    const last = u.pathname.split("/").filter(Boolean).pop() ?? "";
+    let seg = last;
+    try {
+      seg = decodeURIComponent(last);
+    } catch {
+      /* keep the raw segment */
+    }
+    return seg ? `${u.hostname} · ${seg}` : u.hostname;
+  } catch {
+    return url;
+  }
+}
+
+/** Pure: does a Teams link row match the Library's search box (name, URL, chat, sender)? Empty query matches all. */
+export function teamsLinkMatches(
+  row: { url: string; name: string | null; chatName: string | null; senderName: string | null },
+  query: string,
+): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  return [teamsLinkLabel(row.url, row.name), row.url, row.chatName ?? "", row.senderName ?? ""].some((s) => s.toLowerCase().includes(q));
+}

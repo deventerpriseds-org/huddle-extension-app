@@ -7,7 +7,7 @@
 // SUPERSEDES: the prototype page (never shipped).  SUPERSEDED-BY: nothing -- current.
 // EVIDENCE:   docs/qc-evidence/BUILD-trinnex-library.md. NOT yet looked at on a phone: see BUILD "unverified UI".
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, AudioLines, CheckCircle2, FileText, Library, Plus, RotateCcw, Search, Sparkles, Trash2, Upload, X } from "lucide-react";
+import { AlertTriangle, AudioLines, CheckCircle2, ExternalLink, FileText, Library, Link2, MessagesSquare, Paperclip, Plus, RotateCcw, Search, Sparkles, Trash2, Upload, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/hooks/useAuth";
@@ -31,9 +31,11 @@ import {
   stepIndex,
   suggestCategory,
   type SpeakerStat,
+  teamsLinkLabel,
+  teamsLinkMatches,
 } from "../lib/trinnex/library-core";
 import { matchSpeaker, speakerKey, suggestNames } from "../lib/trinnex/names";
-import type { LibraryItem } from "../lib/trinnex/library.server";
+import type { LibraryItem, TeamsLinkRow } from "../lib/trinnex/library.server";
 import {
   type LibraryListing,
   listTrinnexLibraryFn,
@@ -363,6 +365,8 @@ export function TrinnexLibraryView() {
             )}
           </div>
         </section>
+
+        {!loading && <TeamsLinksSection rows={data.teamsLinks ?? []} query={query} />}
       </div>
 
       <Sheet open={!!open} onOpenChange={(o) => { if (!o) { setOpenId(null); setConfirmRemove(false); } }}>
@@ -414,6 +418,79 @@ export function TrinnexLibraryView() {
         </SheetContent>
       </Sheet>
     </div>
+  );
+}
+
+/** 2026-12-01 (owner option A): attachments + links from the Teams chat file, one row per URL, newest first. Each row
+ *  opens the file/link in a new tab (Teams/SharePoint asks for the owner's own login); "Teams" opens the message. Uses
+ *  the Library's ONE search box. Not searchable by Iris/Eli: only file contents in the library above are. */
+const TEAMS_PAGE = 50;
+type TeamsFilter = "All" | "Files" | "Links";
+function TeamsLinksSection({ rows, query }: { rows: TeamsLinkRow[]; query: string }) {
+  const [filter, setFilter] = useState<TeamsFilter>("All");
+  const [showAll, setShowAll] = useState(false);
+  const files = rows.filter((r) => r.kind === "file").length;
+  const shown = rows.filter((r) => (filter === "All" || (filter === "Files") === (r.kind === "file")) && teamsLinkMatches(r, query));
+  const visible = showAll ? shown : shown.slice(0, TEAMS_PAGE);
+  return (
+    <section aria-label="From Teams" className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold"><MessagesSquare size={15} aria-hidden /> From Teams</h2>
+        <p className="text-xs text-muted-foreground">Files and links shared in your Teams chats. They open in Teams or SharePoint.</p>
+      </div>
+      {rows.length > 0 && (
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter Teams items">
+          {(["All", "Files", "Links"] as const).map((f) => (
+            <button key={f} type="button" aria-pressed={filter === f} onClick={() => setFilter(f)}
+              className={cn("min-h-8 rounded-full border px-3 text-[12.5px] font-medium", filter === f ? "border-ai/40 bg-ai-soft text-ai" : "border-hairline bg-surface-2 hover:bg-muted")}>
+              {f} <span className="tabular-nums text-muted-foreground">{f === "All" ? rows.length : f === "Files" ? files : rows.length - files}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="flex flex-col rounded-xl border border-border bg-card">
+        {shown.length === 0 ? (
+          <p className="p-6 text-center text-sm text-muted-foreground">
+            {rows.length ? "Nothing matches." : "No Teams files or links yet. They appear after the daily Teams load."}
+          </p>
+        ) : (
+          visible.map((r) => {
+            const label = teamsLinkLabel(r.url, r.name);
+            const when = new Date(r.sentAt).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+            return (
+              <div key={r.url} className="grid grid-cols-[32px_minmax(0,1fr)_auto] items-center gap-2.5 border-t border-border px-2.5 py-2.5 first:border-t-0">
+                <span className="flex size-8 items-center justify-center rounded-lg bg-secondary text-secondary-foreground">
+                  {r.kind === "file" ? <Paperclip size={16} aria-hidden /> : <Link2 size={16} aria-hidden />}
+                </span>
+                <a href={r.url} target="_blank" rel="noopener noreferrer" className="min-w-0 hover:underline">
+                  <span className="block truncate text-sm font-semibold">{label}</span>
+                  <span className="flex flex-wrap gap-x-2.5 text-xs text-muted-foreground">
+                    {r.chatName && <span className="truncate">{r.chatName}</span>}
+                    {r.senderName && <span>{r.fromOwner ? "You" : r.senderName}</span>}
+                    <span>{when}</span>
+                  </span>
+                </a>
+                <span className="flex items-center gap-1">
+                  {r.messageUrl && (
+                    <a href={r.messageUrl} target="_blank" rel="noopener noreferrer" aria-label={`Open the Teams message for ${label}`}
+                      className="inline-flex min-h-8 items-center rounded-md px-2 text-xs font-medium text-primary hover:bg-muted">Teams</a>
+                  )}
+                  <a href={r.url} target="_blank" rel="noopener noreferrer" aria-label={`Open ${label}`}
+                    className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted">
+                    <ExternalLink size={15} aria-hidden />
+                  </a>
+                </span>
+              </div>
+            );
+          })
+        )}
+        {!showAll && shown.length > TEAMS_PAGE && (
+          <button type="button" onClick={() => setShowAll(true)} className="border-t border-border px-3 py-2.5 text-sm font-medium text-primary hover:bg-surface-2">
+            Show all {shown.length}
+          </button>
+        )}
+      </div>
+    </section>
   );
 }
 

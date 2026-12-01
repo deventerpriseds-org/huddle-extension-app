@@ -7,7 +7,7 @@
 // EVIDENCE:   docs/qc-evidence/BUILD-trinnex-library.md.
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import type { LibraryItem, RemovalResult } from "./library.server";
+import type { LibraryItem, RemovalResult, TeamsLinkRow } from "./library.server";
 import { MAX_UPLOAD_BYTES, extOf, isAcceptedName } from "./library-core";
 
 const Caller = z.object({ entra_object_id: z.string().optional(), entra_email: z.string().optional() }).optional();
@@ -27,6 +27,9 @@ export interface LibraryListing {
   owner?: string | null;
   firefliesWaiting: number | null;
   memoryReady: boolean;
+  /** 2026-12-01: attachments + links from the Teams chat file, newest first, one row per URL. Empty when none or the
+   *  read failed (the rest of the Library still loads). */
+  teamsLinks?: TeamsLinkRow[];
   error?: string;
 }
 
@@ -40,18 +43,20 @@ export const listTrinnexLibraryFn = createServerFn({ method: "POST" })
       const lib = await import("./library.server");
       const { trinnexConfigured } = await import("./memory.server");
       const { getPeople } = await import("./meetings.server");
-      const [{ items, categories }, ff, ppl] = await Promise.all([
+      // The Meetings module's owner set (every linked address), not just the signed-in one -- see firefliesWaiting.
+      const ownersP = import("../proposals/proposals.server")
+        .then(({ callerOwners }) => callerOwners(data.caller))
+        .then((owners) => (owners?.length ? owners : [email]))
+        .catch(() => [email]);
+      const [{ items, categories }, ff, ppl, teamsLinks] = await Promise.all([
         lib.listLibrary(email),
-        // The Meetings module's owner set (every linked address), not just the signed-in one -- see firefliesWaiting.
-        import("../proposals/proposals.server")
-          .then(({ callerOwners }) => callerOwners(data.caller))
-          .then((owners) => lib.firefliesWaiting(owners?.length ? owners : [email]))
-          .catch(() => null),
+        ownersP.then((owners) => lib.firefliesWaiting(owners)).catch(() => null),
         getPeople(data.caller).catch(() => null),
+        ownersP.then((owners) => lib.listTeamsLinks(owners)).catch(() => [] as TeamsLinkRow[]),
       ]);
       const people = ppl && ppl.ok ? ppl.people : [];
       const owner = ppl && ppl.ok ? ppl.owner : null;
-      return { items, categories, people, owner, firefliesWaiting: ff, memoryReady: trinnexConfigured() };
+      return { items, categories, people, owner, firefliesWaiting: ff, memoryReady: trinnexConfigured(), teamsLinks };
     } catch {
       return { ...empty, error: "load_failed" };
     }

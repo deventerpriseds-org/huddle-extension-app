@@ -27,6 +27,7 @@ import {
   turnsFromCues,
 } from "./library-core";
 import { speakerKey } from "./names";
+import type { TeamsMessage } from "../correspondence/source-item";
 
 export const LIBRARY_CONTAINER = "trinnex-library";
 
@@ -71,6 +72,25 @@ CREATE TABLE IF NOT EXISTS trinnex.library_categories (
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE UNIQUE INDEX IF NOT EXISTS library_categories_key ON trinnex.library_categories (lower(owner_email), lower(name));
+-- 2026-12-01 (owner: Teams chat links + attachments in the Library, option A): one row per link/attachment per Teams
+-- message, written by the correspondence ingest pass from the SAME daily read of the Teams file. Link rows only --
+-- no file bytes (the Trinnex tenant refuses Huddle's Graph app, so the files open in Teams/SharePoint).
+CREATE TABLE IF NOT EXISTS trinnex.teams_links (
+  owner_email  TEXT NOT NULL,
+  chat_id      TEXT NOT NULL,
+  message_id   TEXT NOT NULL,
+  url          TEXT NOT NULL,
+  kind         TEXT NOT NULL CHECK (kind IN ('file','link')),
+  name         TEXT,
+  chat_name    TEXT,
+  sender_name  TEXT,
+  from_owner   BOOLEAN,
+  message_url  TEXT,
+  sent_at      TIMESTAMPTZ NOT NULL,
+  updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (owner_email, chat_id, message_id, url)
+);
+CREATE INDEX IF NOT EXISTS teams_links_owner_idx ON trinnex.teams_links (lower(owner_email), sent_at DESC);
 `;
 
 let bootstrapped: Promise<void> | null = null;
@@ -704,3 +724,116 @@ export async function firefliesWaiting(
 // SUPERSEDED (integration pass 2026-11-20): `peopleFrom(items)`, the Library's interim people list built from names
 // already tagged in the Library. The pickers now read and write the ONE owner-scoped list, chat.trinnex_people
 // (meetings.server getPeople / rememberPeople), via library.functions.ts.
+
+// --- Teams links (2026-12-01, owner option A) ---------------------------------------------------------------------
+
+/** One Teams link/attachment as the Library shows it. */
+export interface TeamsLinkRow {
+  url: string;
+  kind: "file" | "link";
+  name: string | null;
+  chatName: string | null;
+  senderName: string | null;
+  fromOwner: boolean | null;
+  /** "Open in Teams" link to the message itself, when the flow wrote one. */
+  messageUrl: string | null;
+  sentAt: string;
+}
+
+/** Rows per INSERT: far under pg's 65535-parameter limit at 11 params a row. */
+const LINK_BATCH = 400;
+
+/** Pure: the rows to upsert for these messages (one per link per message), in column order. */
+export function teamsLinkRows(owner: string, messages: readonly TeamsMessage[]): unknown[][] {
+  const rows: unknown[][] = [];
+  for (const m of messages) {
+    for (const l of m.links ?? []) {
+      rows.push([
+        owner.toLowerCase(),
+        m.chatId,
+        m.messageId,
+        l.url,
+        l.kind,
+        l.name,
+        m.chatName ?? null,
+        m.senderName || null,
+        m.fromOwner,
+        m.webUrl ?? null,
+        m.at,
+      ]);
+    }
+  }
+  return rows;
+}
+
+/**
+ * Upsert the links of these messages. Idempotent: the key is owner + chat + message + url, so the daily re-read of the
+ * whole Teams file rewrites the same rows (an edited message's newer name/chat name wins). Returns rows written.
+ */
+export async function saveTeamsLinks(
+  owner: string,
+  messages: readonly TeamsMessage[],
+  pool: Pick<Pool, "query"> | null = null,
+): Promise<number> {
+  const rows = teamsLinkRows(owner, messages);
+  if (!rows.length) return 0;
+  if (!pool) await ensureBootstrapped();
+  const db = pool ?? getPool();
+  let n = 0;
+  for (let i = 0; i < rows.length; i += LINK_BATCH) {
+    const batch = rows.slice(i, i + LINK_BATCH);
+    const params: unknown[] = [];
+    const values = batch.map((r) => {
+      const base = params.length;
+      params.push(...r);
+      return "(" + r.map((_, j) => "$" + (base + j + 1)).join(",") + ")";
+    });
+    const res = await db.query(
+      `INSERT INTO trinnex.teams_links (owner_email, chat_id, message_id, url, kind, name, chat_name, sender_name, from_owner, message_url, sent_at)
+       VALUES ${values.join(",")}
+       ON CONFLICT (owner_email, chat_id, message_id, url) DO UPDATE SET
+         kind = EXCLUDED.kind, name = EXCLUDED.name, chat_name = EXCLUDED.chat_name, sender_name = EXCLUDED.sender_name,
+         from_owner = EXCLUDED.from_owner, message_url = EXCLUDED.message_url, sent_at = EXCLUDED.sent_at, updated_at = now()`,
+      params,
+    );
+    n += res.rowCount ?? batch.length;
+  }
+  return n;
+}
+
+/** Pure: one row per URL (the newest message that shared it), newest first, capped. */
+export function dedupeTeamsLinks(rows: readonly TeamsLinkRow[], limit = 2000): TeamsLinkRow[] {
+  const byUrl = new Map<string, TeamsLinkRow>();
+  for (const r of rows) {
+    const prev = byUrl.get(r.url);
+    if (!prev || r.sentAt > prev.sentAt) byUrl.set(r.url, r);
+  }
+  return [...byUrl.values()].sort((a, b) => b.sentAt.localeCompare(a.sentAt)).slice(0, limit);
+}
+
+/** The Library's "From Teams" list for the caller's FULL linked-address set (the ingest stores under the feed's first
+ *  owner login, which may not be the signed-in address -- the same reason as firefliesWaiting). Newest first. */
+export async function listTeamsLinks(owners: string[], limit = 2000): Promise<TeamsLinkRow[]> {
+  const set = [...new Set(owners.map((o) => o.trim().toLowerCase()).filter(Boolean))];
+  if (!set.length) return [];
+  await ensureBootstrapped();
+  const r = await getPool().query(
+    `SELECT url, kind, name, chat_name, sender_name, from_owner, message_url, sent_at
+       FROM trinnex.teams_links WHERE lower(owner_email) = ANY($1::text[])
+      ORDER BY sent_at DESC LIMIT 5000`,
+    [set],
+  );
+  return dedupeTeamsLinks(
+    r.rows.map((x: Record<string, unknown>) => ({
+      url: String(x.url),
+      kind: x.kind === "file" ? ("file" as const) : ("link" as const),
+      name: (x.name as string | null) ?? null,
+      chatName: (x.chat_name as string | null) ?? null,
+      senderName: (x.sender_name as string | null) ?? null,
+      fromOwner: typeof x.from_owner === "boolean" ? x.from_owner : null,
+      messageUrl: (x.message_url as string | null) ?? null,
+      sentAt: new Date(x.sent_at as string).toISOString(),
+    })),
+    limit,
+  );
+}
