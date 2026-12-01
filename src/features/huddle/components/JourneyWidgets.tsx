@@ -33,6 +33,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowDown,
+  ArrowDownToLine,
   ArrowUp,
   ArrowUpToLine,
   Ban,
@@ -975,7 +976,8 @@ function shortDate(iso: string): string | null {
  * "i also cant mark something cmplete or parking lot it"); reordering moved from the ▲▼ pair into the
  * menu as Move up / Move down, and still writes through `reorderWidgetBand`. "Move to top" (owner
  * 2026-11-30: "I can only keep clicking move up") jumps a row to first place in one tap; it shows from
- * the third row down, since on the second row Move up already does the same. Removing a row takes its
+ * the third row down, since on the second row Move up already does the same. "Move to bottom" mirrors it
+ * (owner 2026-11-30: "not a move to the top or bottom button"), shown up to the third row from the end. Removing a row takes its
  * star off in journey, so it leaves This Week on the phone too.
  */
 function PriorityRow({
@@ -985,6 +987,7 @@ function PriorityRow({
   canMoveUp,
   canMoveDown,
   canMoveTop,
+  canMoveBottom,
 }: {
   row: WidgetTaskRow;
   ctx: PushCtx;
@@ -992,6 +995,7 @@ function PriorityRow({
   canMoveUp?: boolean;
   canMoveDown?: boolean;
   canMoveTop?: boolean;
+  canMoveBottom?: boolean;
 }) {
   const { status } = useRowState(row);
   const done = status === "DONE";
@@ -1012,6 +1016,9 @@ function PriorityRow({
   }
   if (onMove && canMoveDown) {
     items.push({ key: "down", label: "Move down", icon: <ArrowDown size={17} aria-hidden />, onSelect: () => onMove(row.id, 1) });
+  }
+  if (onMove && canMoveBottom) {
+    items.push({ key: "bottom", label: "Move to bottom", icon: <ArrowDownToLine size={17} aria-hidden />, onSelect: () => onMove(row.id, "bottom") });
   }
   return (
     <li className="flex items-start gap-1 border-b border-hairline px-1.5 py-0.5 last:border-b-0">
@@ -1298,6 +1305,7 @@ export function PrioritiesWidget({
                 canMoveUp={i > 0}
                 canMoveDown={i < shown.length - 1}
                 canMoveTop={i > 1}
+                canMoveBottom={i < shown.length - 2}
               />
             ))}
           </ul>
@@ -1428,10 +1436,22 @@ function UnstarButton({ row, ctx }: { row: WidgetTaskRow; ctx: PushCtx }) {
   );
 }
 
-function UpNextRowItem({ row, caller, pushCtx }: { row: WidgetTaskRow; caller: Caller; pushCtx?: PushCtx }) {
+function UpNextRowItem({
+  row,
+  caller,
+  pushCtx,
+  dueOnly,
+}: {
+  row: WidgetTaskRow;
+  caller: Caller;
+  pushCtx?: PushCtx;
+  /** A "Due this week" row (option A, owner 2026-11-30): no star, its due day shown instead. */
+  dueOnly?: boolean;
+}) {
+  const due = dueOnly ? dueDayLabel(row) : null;
   return (
     <li className="flex items-center gap-2 px-3 py-2">
-      {pushCtx && row.isPriority ? (
+      {dueOnly ? null : pushCtx && row.isPriority ? (
         <UnstarButton row={row} ctx={pushCtx} />
       ) : (
         <Star size={11} className="shrink-0 fill-current" style={{ color: "var(--warning)" }} aria-hidden />
@@ -1439,9 +1459,21 @@ function UpNextRowItem({ row, caller, pushCtx }: { row: WidgetTaskRow; caller: C
       <span className="min-w-0 flex-1 truncate text-[13px] leading-snug text-foreground" title={row.title}>
         {row.title}
       </span>
+      {due && <span className="shrink-0 text-[11.5px] text-muted-foreground">Due {due}</span>}
       <TodayButton row={row} caller={caller} />
     </li>
   );
+}
+
+/** "Wed Dec 3" from the row's LOCAL due day (`dueKey`), falling back to the raw date's own day. */
+export function dueDayLabel(row: Pick<WidgetTaskRow, "dueKey" | "dueDate">): string | null {
+  const key = row.dueKey ?? (row.dueDate ? row.dueDate.slice(0, 10) : null);
+  const m = key ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(key) : null;
+  if (!m) return null;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${days[d.getUTCDay()]} ${months[d.getUTCMonth()]} ${d.getUTCDate()}`;
 }
 
 export function ScheduleWidget({
@@ -1470,10 +1502,15 @@ export function ScheduleWidget({
   // ONE seed pass over every row in the widget, so a task that Lane B legitimately places in two
   // sections is tracked once and agrees with itself. (Lane B de-dupes `upNext` against the other
   // two, so in practice this is belt-and-braces — and it is the cheap half.)
-  const allRows = useMemo(
-    () => [...data.todaySchedule, ...data.currentlyDoing, ...data.upNext],
-    [data.todaySchedule, data.currentlyDoing, data.upNext],
-  );
+  // Option A split. Present only on data from a server that sends it; an older chat snapshot has
+  // neither field and keeps rendering the single `upNext` list.
+  const split = data.thisWeek && data.dueThisWeek ? { thisWeek: data.thisWeek, dueThisWeek: data.dueThisWeek } : null;
+  const allRows = useMemo(() => {
+    const seen = new Set<string>();
+    return [...data.todaySchedule, ...data.currentlyDoing, ...data.upNext, ...(data.thisWeek ?? [])].filter((r) =>
+      seen.has(r.id) ? false : (seen.add(r.id), true),
+    );
+  }, [data.todaySchedule, data.currentlyDoing, data.upNext, data.thisWeek]);
   useSeededRows(allRows, live);
   const doing = data.currentlyDoing[0];
 
@@ -1566,15 +1603,41 @@ export function ScheduleWidget({
       </div>
       </CollapsibleSection>
 
-      <CollapsibleSection id="schedule-upnext" label="Up next" count={data.upNext.length}>
+      <CollapsibleSection id="schedule-upnext" label="Up next" count={split ? split.thisWeek.length + split.dueThisWeek.length : data.upNext.length}>
       <div style={BAND_STYLE}>
-        <div className="flex items-center gap-1.5 px-3 pt-2">
+        <div className="flex items-center gap-1.5 px-3 pt-2" data-testid="schedule-thisweek-head">
           <Star size={11} className="fill-current" style={{ color: "var(--warning)" }} aria-hidden />
           <span className="text-[12px] font-bold" style={{ color: "var(--warning-foreground)" }}>
             This Week
           </span>
         </div>
-        {data.upNext.length > 0 ? (
+        {split ? (
+          /* Option A (owner 2026-11-30): "★ This Week" is exactly the Priorities tab's starred list;
+             "Due this week" holds the unstarred tasks due this week, with their due day and no star. */
+          <ScrollBand full={full} flow>
+            {split.thisWeek.length > 0 ? (
+              <ul className="pb-1" data-testid="schedule-thisweek-list">
+                {split.thisWeek.map((row) => (
+                  <UpNextRowItem key={row.id} row={row} caller={caller} pushCtx={pushCtx} />
+                ))}
+              </ul>
+            ) : (
+              <div className="px-3 pb-2 pt-1 text-[12px] text-muted-foreground">Nothing starred for this week.</div>
+            )}
+            {split.dueThisWeek.length > 0 && (
+              <>
+                <div className="px-3 pt-2 text-[12px] font-bold text-muted-foreground" data-testid="schedule-duethisweek-head">
+                  Due this week
+                </div>
+                <ul className="pb-1" data-testid="schedule-duethisweek-list">
+                  {split.dueThisWeek.map((row) => (
+                    <UpNextRowItem key={row.id} row={row} caller={caller} pushCtx={pushCtx} dueOnly />
+                  ))}
+                </ul>
+              </>
+            )}
+          </ScrollBand>
+        ) : data.upNext.length > 0 ? (
           <ScrollBand full={full} flow>
             <ul className="pb-1">
               {data.upNext.map((row) => (

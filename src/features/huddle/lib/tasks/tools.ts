@@ -390,7 +390,9 @@ export async function dispatchScheduleWidget(
       ),
       ds.readTodayCalendar(localDate(nowMs, tz), tz, ctx?.caller, userEmail),
     ]);
-    const sections = buildScheduleSections(rowsR.rows, tz, nowMs);
+    const { getWeekOrder } = await import("./tasks.server");
+    const weekOrder = await getWeekOrder(userEmail).catch(() => [] as string[]);
+    const sections = buildScheduleSections(rowsR.rows, tz, nowMs, weekOrder);
     const today = ds.composeTodayItems({ todayKey: sections.todayKey, tz, cal, todaySchedule: sections.todaySchedule, tasksError: rowsR.error });
     // Annotated for the same reason as the priorities payload above — see that comment.
     const schedule: ScheduleWidgetData = { ok: !rowsR.error, ...(rowsR.error ? { error: rowsR.error } : {}), timeZone: tz, ...sections, ...today };
