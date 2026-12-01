@@ -75,6 +75,9 @@ export interface TrinnexIngestInput {
    *  already stored are not embedded again, passages whose facts are done are not extracted again, an existing digest
    *  is kept. A new save is a new generation and never resumes (the worker deletes first). */
   resume?: boolean;
+  /** Memory v2 (AC-W38): keep a per-passage "facts done" marker so a LATER resumed run can skip finished passages. The
+   *  queue worker sets it on every run of a meeting; a resumed run implies it. */
+  checkpoints?: boolean;
   /** Memory v2 (AC-W38): called after every durable step (a passage, a fact batch, the digest), so the queue worker can
    *  count a run that made progress as progress, not as a failed attempt. */
   onProgress?: () => void | Promise<void>;
@@ -489,7 +492,7 @@ export async function ingestTrinnexSource(input: TrinnexIngestInput): Promise<Tr
     // AC-W6 / W10 / W12 / W14 / W8: model output is DATA. Every fact passes the pure guard or is dropped (counted).
     const triples: Array<{ subject: string; predicate: string; object: string; confidence: number }> = [];
     const markDone = async () => {
-      if (!input.resume) return; // only the resumable (queued meeting) path keeps a per-passage marker
+      if (!input.resume && !input.checkpoints) return; // only the queued (resumable) path keeps a per-passage marker
       if (await stopped()) return;
       await deps.getPool().query(
         `UPDATE rag_chunks SET metadata = metadata || '{"facts_done": true}'::jsonb WHERE id = $1 AND lower(metadata->>'owner_email') = $2`,

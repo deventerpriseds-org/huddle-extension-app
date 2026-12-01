@@ -903,3 +903,19 @@ t("W38-ingest a NON-resume run (a new save) still replaces the source first", as
   expect(embedCalls.length).toBe(FX.M1_SEGMENTS.length + 1 + 4);
   expect(st.of(SRC_M1, "transcript").length).toBe(FX.M1_SEGMENTS.length);
 });
+
+t("W38-ingest a resumed run keeps the digest the cut-off run already wrote (no second digest call)", async () => {
+  const st = withStore();
+  withFacts();
+  const P = FX.M1_SEGMENTS.length;
+  let steps = 0;
+  // P passages + P facts-done markers + 1 digest = the digest is durable when the cut lands.
+  await expect(fullIngest({ checkpoints: true, onProgress: () => { if (++steps >= 2 * P + 1) throw new Error("invocation cut off"); } })).rejects.toThrow("cut off");
+  expect(st.of(SRC_M1, "digest").length).toBe(1);
+  expect(digestCalls.length).toBe(1);
+  const r = await fullIngest({ resume: true });
+  expect(r.digests).toBe(1);
+  expect(digestCalls.length).toBe(1);
+  expect(st.of(SRC_M1, "digest").length).toBe(1);
+  expect(extractCalls.length).toBe(P);
+});
