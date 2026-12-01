@@ -5599,9 +5599,14 @@ tagged as action needed category" (old-category recovery dropped).
       is unbounded (fails closed); purged-row selection covered by SQL text only.
 - [ ] Owner decision: 2 labelled emails he dismissed earlier -- keep respecting the dismissal, or let the label override.
 
-## ACT:teams-links-to-library -- Teams chat file links + attachments visible in the Trinnex Library (2026-12-01) -- AWAITING OWNER SCOPE DECISION
+## ACT:teams-links-to-library -- Teams chat file links + attachments visible in the Trinnex Library (2026-12-01) -- owner chose A (then B when the flow is done); SHIPPING
 **Asked for:** owner "I need all links and attachments from the teams chat file to be available in the trinnex library view".
 - Fact finding (no code yet): teams-log.ts rewrites every URL to "[link]" and never keeps `attachments`, so neither reaches the ledger or the Library (Library = manual uploads only, trinnex.library_items).
 - Live count (azure-pg-query run 46544097255): 814 Teams msgs / 70 chats (2026-11-09..11-30); 26 with a link in text; 25 with no text (file-only or image). Text+file messages are not countable from the ledger -> lower bound.
 - Constraint: the Trinnex tenant refused Huddle's Graph app (memory.md L4226), so attachment BYTES are only reachable if the owner's Power Automate flow copies them into the EDS OneDrive.
 - Unverified: whether the flow writes `attachments` (name/contentUrl) at all -- no real sample in repo.
+- Owner 2026-12-01: "go with A, then B when the automate is finished"; mid-turn: "you'll also need a router-like grouper to keep the files binned dynamically".
+- Built (PR #308): teams-links.ts extractor (attachments + body links, text/[link] rule + content hash untouched -- TW4); ingest pass saves to trinnex.teams_links (non-fatal, TL-P1..P4); Library "From Teams" section (Files/Links + bin chips + Move-to); grouper binTeamsLinks extends suggestCategory (owner override > roster words > hint > chat affinity(min 2) > General), computed per load = dynamic; backfill teams_links_only mode.
+- Tests: teams-links 27/27, trinnex-library 23/23, correspondence-ingest 200/200, tsc 0, vite build 0. Mutation: m1-m5 + g1-g3 all FIRED (control EQUIVALENT).
+- Ground truth (dry runs, counts only): 46549516680/46550335883 -> 201 Teams file versions, 814 msgs, 96 distinct URLs (27 files, 69 links). Bins 46552257411: roster 0 categories, hint 17, chat 0, General 79.
+- [ ] B (searchable file contents): waits on the owner's Power Automate step copying attachments into the EDS OneDrive.
