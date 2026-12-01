@@ -41,11 +41,18 @@ const decodeEntities = (s: string): string =>
 export function cleanUrl(raw: unknown, bare = false): string | null {
   if (typeof raw !== "string") return null;
   let u = decodeEntities(raw).trim();
+  // Verifier loop 2 (R1): the length cap comes FIRST, so no later step ever works on an oversized string.
+  if (u.length > MAX_URL) return null;
   if (bare) u = trimBareUrl(u);
+  // Verifier loop 2 (R6): a control character (an entity-decoded NUL, ...) makes the URL unusable -- Postgres rejects
+  // a NUL in TEXT and would fail the whole batch.
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(u)) return null;
+  // Scheme + host, and the host must END at "/", "?", "#" or the end (verifier loop 2, R7: no whitespace in a host).
+  const head = /^https?:\/\/[^\s/?#\\]+(?=$|[/?#])/i.exec(u);
+  if (!head) return null;
   // Verifier loop 1 (D3): a SharePoint contentUrl can carry raw spaces ("/Shared Documents/Q3 deck.pptx"); keep it,
-  // encoded, instead of dropping the attachment. Only after the scheme+host check, so a space can't forge a host.
-  if (!/^https?:\/\/[^\s/?#]+/i.test(u)) return null;
-  u = u.replace(/\s/g, "%20");
+  // encoding whitespace in the path only.
+  u = head[0] + u.slice(head[0].length).replace(/\s/g, (c) => encodeURIComponent(c));
   if (u.length > MAX_URL) return null;
   return u;
 }
@@ -53,14 +60,28 @@ export function cleanUrl(raw: unknown, bare = false): string | null {
 /** Pure (verifier loop 1, D4): strip sentence punctuation after a bare URL, but keep a closing ")" or "]" that closes
  *  one opened inside the URL (Wikipedia-style ".../Foo_(bar)"). */
 function trimBareUrl(u: string): string {
-  const count = (c: string) => u.split(c).length - 1;
-  while (u && /[)\].,;:!?'"]$/.test(u)) {
-    const last = u[u.length - 1];
-    if (last === ")" && count("(") >= count(")")) break;
-    if (last === "]" && count("[") >= count("]")) break;
-    u = u.slice(0, -1);
+  // Linear (verifier loop 2, R1: the old loop re-counted the string per stripped char -> quadratic).
+  let open = 0, close = 0, sqOpen = 0, sqClose = 0;
+  for (const c of u) {
+    if (c === "(") open++;
+    else if (c === ")") close++;
+    else if (c === "[") sqOpen++;
+    else if (c === "]") sqClose++;
   }
-  return u;
+  let end = u.length;
+  while (end > 0) {
+    const last = u[end - 1];
+    if (!")].,;:!?'\"".includes(last)) break;
+    if (last === ")") {
+      if (open >= close) break;
+      close--;
+    } else if (last === "]") {
+      if (sqOpen >= sqClose) break;
+      sqClose--;
+    }
+    end--;
+  }
+  return u.slice(0, end);
 }
 
 /** Pure: is this URL a file rather than a web page? */
@@ -93,22 +114,39 @@ function bodyOf(m: Record<string, unknown>): { html: boolean; content: string } 
 
 const BARE_URL = /\bhttps?:\/\/[^\s<>"']+/gi;
 /** One tag's attribute run: anything but ">" outside quotes (verifier loop 1, A17: `title="a > b"`). */
-const ATTRS = `((?:[^>"']|"[^"]*"|'[^']*')*)`;
+// Bounded (verifier loop 2, R2): a quoted value is at most MAX_URL*2 chars and a tag at most 8192 tokens, so an
+// unclosed quote cannot make every later "<a" rescan the whole body.
+const ATTRS = `((?:[^>"']|"[^"]{0,4096}"|'[^']{0,4096}'){0,8192})`;
 const ANCHOR_OPEN = new RegExp(`<a\\b${ATTRS}>`, "gi");
-const HREF = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
-const ANCHOR_WITH_HREF = new RegExp(`<a\\b(?:[^>"']|"[^"]*"|'[^']*')*?\\bhref\\s*=(?:[^>"']|"[^"]*"|'[^']*')*>[\\s\\S]*?(?:<\\/a\\s*>|(?=<a\\b)|$)`, "gi");
+/** One attribute: name, then an optional double-quoted, single-quoted or bare value. */
+const ATTR = /([^\s"'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
+/** Pure (verifier loop 2, R3): the value of the attribute NAMED href -- never text inside another attribute's quotes
+ *  (`title="see href=..."`) and never `data-href`. */
+function hrefOf(attrs: string): string | null {
+  for (const a of attrs.matchAll(ATTR)) if (a[1].toLowerCase() === "href") return a[2] ?? a[3] ?? a[4] ?? "";
+  return null;
+}
+/** Bodies are scanned up to this many characters (a Teams message is at most ~28 KB), which bounds the regex work on
+ *  a hostile flood (verifier loop 2, R2). */
+export const MAX_BODY_SCAN = 64_000;
 const TAG = new RegExp(`<\\/?[a-z][a-z0-9-]*${ATTRS}>`, "gi");
 
 /** Pure (verifier loop 1, D5): remove quoted history, innermost <blockquote> first, so a nested quote cannot leave
  *  the outer quote's links behind. An unclosed <blockquote> hides everything after it (it is all quote). */
 function stripQuoted(html: string): string {
-  let s = html;
-  for (let i = 0; i < 50; i++) {
-    const next = s.replace(/<blockquote\b[^>]*>(?:(?!<blockquote\b)[\s\S])*?<\/blockquote\s*>/gi, " ");
-    if (next === s) break;
-    s = next;
+  // One linear depth scan (verifier loop 2, R8: no level limit). HTML comments go too (R5: never visible).
+  const noComments = html.replace(/<!--[\s\S]*?(?:-->|$)/g, " ");
+  let out = "";
+  let depth = 0;
+  let at = 0;
+  for (const m of noComments.matchAll(/<(\/?)blockquote\b[^>]*>/gi)) {
+    const i = m.index ?? 0;
+    if (depth === 0) out += noComments.slice(at, i) + " ";
+    depth = m[1] ? Math.max(0, depth - 1) : depth + 1;
+    at = i + m[0].length;
   }
-  return s.replace(/<blockquote\b[\s\S]*$/i, " ");
+  if (depth === 0) out += noComments.slice(at);
+  return out;
 }
 
 /** Pure: the message's attachments and body links, de-duplicated by URL (an attachment wins over the same URL as a
@@ -134,27 +172,38 @@ export function extractTeamsLinks(m: Record<string, unknown>): TeamsLink[] {
   const { html, content } = bodyOf(m);
   if (content) {
     if (html) {
-      const own = stripQuoted(content);
+      const own = stripQuoted(content.slice(0, MAX_BODY_SCAN));
       // Verifier loop 1 (D6): attributes may hold ">" inside quotes, href may be unquoted, and an <a> may be unclosed.
+      // Each href anchor's text runs to its </a>; an UNCLOSED anchor (or `<a .../>`) has no text, and only its opening
+      // tag is removed from the visible text, so the words after it are still read (verifier loop 2, R4).
+      let visibleHtml = "";
+      let at = 0;
       for (const mm of own.matchAll(ANCHOR_OPEN)) {
-        const href = HREF.exec(mm[1]);
-        if (!href) continue; // an <a> with no href: its text is read by the visible-text pass below
-        const url = cleanUrl(href[1] ?? href[2] ?? href[3]);
+        const raw = hrefOf(mm[1]);
+        const start = mm.index ?? 0;
+        const openEnd = start + mm[0].length;
+        if (raw === null) continue; // an <a> with no href: its text is read by the visible-text pass below
+        const rest = own.slice(openEnd);
+        const close = /\/\s*$/.test(mm[1]) ? -1 : rest.search(/<\/a\s*>|<a\b/i);
+        const closed = close >= 0 && /^<\/a/i.test(rest.slice(close));
+        const textEnd = closed ? openEnd + close : openEnd;
+        visibleHtml += own.slice(at, start) + " ";
+        at = closed ? textEnd + (/^<\/a\s*>/i.exec(rest.slice(close))?.[0].length ?? 0) : openEnd;
+        const url = cleanUrl(raw);
         if (!url) continue;
-        const after = own.slice((mm.index ?? 0) + mm[0].length);
-        const end = after.search(/<\/a\s*>|<a\b/i);
-        const text = cleanName(end < 0 ? after : after.slice(0, end));
+        const text = closed ? cleanName(own.slice(openEnd, textEnd)) : null;
         add({ url, kind: looksLikeFile(url) ? "file" : "link", name: text && text !== url ? text : null });
       }
-      // Bare URLs in the visible text, with every href-carrying anchor removed (its text was handled above) and all
-      // other tags removed, so attribute values never match.
-      const visible = decodeEntities(own.replace(ANCHOR_WITH_HREF, " ").replace(TAG, " "));
+      visibleHtml += own.slice(at);
+      // Bare URLs in the visible text: href anchors (and their text) removed above, all other tags removed here, so
+      // attribute values never match.
+      const visible = decodeEntities(visibleHtml.replace(TAG, " "));
       for (const mm of visible.matchAll(BARE_URL)) {
         const url = cleanUrl(mm[0], true);
         if (url) add({ url, kind: looksLikeFile(url) ? "file" : "link", name: null });
       }
     } else {
-      for (const mm of content.matchAll(BARE_URL)) {
+      for (const mm of content.slice(0, MAX_BODY_SCAN).matchAll(BARE_URL)) {
         const url = cleanUrl(mm[0], true);
         if (url) add({ url, kind: looksLikeFile(url) ? "file" : "link", name: null });
       }

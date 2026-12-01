@@ -311,3 +311,54 @@ describe("verifier loop 1 regressions", () => {
     expect(same[2].binnedBy).toBe("chat");
   });
 });
+
+// --- Verifier loop 2 regressions (VERIFY-teams-links-2.md, branch claude_verify-teams-links-2) -----------------------
+describe("verifier loop 2 regressions", () => {
+  const u = (m: Record<string, unknown>) => extractTeamsLinks(m).map((l) => l.url);
+  const h = (c: string) => ({ body: { contentType: "html", content: c } });
+  const ms = (f: () => unknown) => {
+    const s = performance.now();
+    f();
+    return performance.now() - s;
+  };
+
+  test("W1 (R1) a bare URL followed by 200 KB of ')' or ']' is linear, not quadratic", () => {
+    expect(ms(() => extractTeamsLinks({ body: `https://x.example/a${")".repeat(200_000)}` }))).toBeLessThan(500);
+    expect(ms(() => extractTeamsLinks(h(`https://x.example/a${"]".repeat(200_000)}`)))).toBeLessThan(500);
+  });
+
+  test("W2 (R2) a 200 KB flood of unclosed-quote tags stays bounded", () => {
+    expect(ms(() => extractTeamsLinks(h('<a title="'.repeat(20_000))))).toBeLessThan(4000);
+  });
+
+  test("W3 (R3) href is the attribute NAMED href -- never text inside another attribute, never data-href", () => {
+    expect(u(h('<a title="see href=https://evil.example/" href="https://good.example/">good</a>'))).toEqual(["https://good.example/"]);
+    expect(u(h('<a data-href="https://evil.example/" href="https://good.example/">g</a>'))).toEqual(["https://good.example/"]);
+    expect(u(h('<a data-href="https://evil.example/">g</a>'))).toEqual([]);
+  });
+
+  test("W4 (R4) an unclosed or self-closing <a href> does not swallow the URL after it", () => {
+    expect(u(h('<p><a href="https://x.example/one">one</p><p>then https://x.example/two</p>'))).toEqual(["https://x.example/one", "https://x.example/two"]);
+    expect(u(h('<a href="https://x.example/one"/> and https://x.example/two'))).toEqual(["https://x.example/one", "https://x.example/two"]);
+  });
+
+  test("W5 (R5) a URL inside an HTML comment is not listed", () => {
+    expect(u(h("<!-- https://hidden.example/pixel --><p>https://own.example/v</p>"))).toEqual(["https://own.example/v"]);
+  });
+
+  test("W6 (R6) a URL that decodes to a control character (NUL) is dropped, never stored", () => {
+    expect(u(h('<a href="https://x.example/a&#x0;b">t</a>'))).toEqual([]);
+    expect(cleanUrl("https://x.example/a\u0000b")).toBeNull();
+  });
+
+  test("W7 (R7) whitespace inside the host drops the URL; whitespace in the path is encoded", () => {
+    expect(cleanUrl("https://good.example evil.example/")).toBeNull();
+    expect(cleanUrl("https://exa\nmple.com/x")).toBeNull();
+    expect(cleanUrl("https://ok.example/a b\tc")).toBe("https://ok.example/a%20b%09c");
+  });
+
+  test("W8 (R8) 60 nested quotes hide every quoted link but not the sender's own", () => {
+    const body = `${"<blockquote>".repeat(60)}https://q.example/deep${"</blockquote>".repeat(60)}<p>https://own.example/z</p>`;
+    expect(u(h(body))).toEqual(["https://own.example/z"]);
+  });
+});
