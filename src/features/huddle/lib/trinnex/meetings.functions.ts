@@ -47,6 +47,11 @@ export const saveTrinnexMeetingFn = createServerFn({ method: "POST" })
     return (await import("./meetings.server")).saveMeeting(caller, input).catch(fail("save"));
   });
 
+/** Memory v2 (AC-W40): re-queue a meeting whose memory ingest failed, keeping its saved triage. */
+export const retryTrinnexMeetingFn = createServerFn({ method: "POST" })
+  .inputValidator((raw: unknown) => z.object({ caller: Caller, meetingId: MeetingId }).parse(raw))
+  .handler(async ({ data }) => (await import("./meetings.server")).retryMeetingIngest(data.caller, data.meetingId).catch(fail("retry")));
+
 export const getTrinnexPeopleFn = createServerFn({ method: "POST" })
   .inputValidator((raw: unknown) => z.object({ caller: Caller }).parse(raw))
   .handler(async ({ data }) => (await import("./meetings.server")).getPeople(data.caller).catch(fail("people")));

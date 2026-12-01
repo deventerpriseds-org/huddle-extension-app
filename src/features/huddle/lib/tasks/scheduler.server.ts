@@ -303,6 +303,11 @@ export async function runDueScheduledJobs(): Promise<number> {
   const trinnexLibrary = asJob("Trinnex Library", () => import("../trinnex/library.server")
     .then((m) => m.processDueLibraryItems(1)))
     .catch(() => 0);
+  // Trinnex meetings (memory v2, 2026-12-01, AC-W37): the QUEUED meeting ingest (one meeting per tick, resumable,
+  // its own lease) plus the action-item re-sync. Same shape; off while the Trinnex DB is not configured; never throws.
+  const trinnexMeetings = asJob("Trinnex meetings", () => import("../trinnex/meeting-ingest.server")
+    .then((m) => m.processDueMeetingIngests(1)))
+    .catch(() => 0);
   // Trinnex orphan sweeper (loop-2 backstop, 2026-11-20): deletes Trinnex passages/facts whose source has not been
   // live for 10+ minutes. Same shape; no AI call; throttled to once per 15 min per process; never throws.
   const trinnexSweep = import("../trinnex/memory.server")
@@ -331,6 +336,7 @@ export async function runDueScheduledJobs(): Promise<number> {
     await correspondence;
     await proposals;
     await trinnexLibrary;
+    await trinnexMeetings;
     await trinnexSweep;
     return 0;
   }
@@ -384,6 +390,7 @@ export async function runDueScheduledJobs(): Promise<number> {
   await correspondence; // same for the correspondence pass (never throws; bounded by PASS_BUDGET_MS)
   await proposals; // same for the proposals pass (never throws; transcripts bounded at 25s)
   await trinnexLibrary; // same for the Trinnex Library pass (never throws; one file per tick)
+  await trinnexMeetings; // same for the queued Trinnex meeting ingest (never throws; one meeting per tick)
   await trinnexSweep; // same for the Trinnex orphan sweep (never throws; at most once per 15 min)
   return fired;
 }

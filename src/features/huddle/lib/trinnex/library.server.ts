@@ -223,16 +223,27 @@ const everyMs = (ms: number, fn: () => void): (() => void) => {
   return () => clearInterval(t);
 };
 
+/**
+ * Loop-3 VC3a: renew a worker's lease on a TIMER for the whole run, independent of what the run writes. The ONE lease
+ * renewal used by both Trinnex queues: the Library pipeline (below) and the queued meeting ingest (memory v2, AC-W37,
+ * meeting-ingest.server.ts). Returns the stop function; a renewal error is logged by kind and never throws.
+ */
+export function startLeaseRenewal(
+  id: string,
+  renew: ((id: string) => Promise<void>) | undefined,
+  every?: (ms: number, fn: () => void) => () => void,
+): () => void {
+  if (!renew) return () => {};
+  return (every ?? everyMs)(LEASE_RENEW_MS, () => {
+    renew(id).catch((e: unknown) => log("lease_renew_error", { id, kind: (e as Error)?.name ?? "Error" }));
+  });
+}
+
 export async function runPipeline(item: LibraryItem, deps: PipelineDeps): Promise<LibraryStatus> {
   // Loop-3 VC3a: renew the lease on a TIMER for the whole run, independent of what the run writes. The
   // before-every-write renewal in runPipelineSteps is not enough on its own: a facts phase that finds no facts makes
   // no check for many minutes (measured 600 s vs the 180 s lease), so claim() could hand the item to a second worker.
-  const renew = deps.renewLease;
-  const stopRenewing = renew
-    ? (deps.every ?? everyMs)(LEASE_RENEW_MS, () => {
-        renew(item.id).catch((e: unknown) => log("lease_renew_error", { id: item.id, kind: (e as Error)?.name ?? "Error" }));
-      })
-    : () => {};
+  const stopRenewing = startLeaseRenewal(item.id, deps.renewLease, deps.every);
   try {
     return await runPipelineSteps(item, deps);
   } finally {

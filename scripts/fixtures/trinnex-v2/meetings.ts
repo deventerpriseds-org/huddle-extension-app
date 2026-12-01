@@ -52,7 +52,8 @@ const TOPICS = [
 export function m3Segments(): FixtureSegment[] {
   const out: FixtureSegment[] = [];
   for (let i = 0; i < 462; i++) {
-    const label = `Speaker ${(i % 3) + 1}`;
+    // Speakers take turns of 8 lines, so the meeting chunks into about 60 passages (AC-W38's size).
+    const label = `Speaker ${(Math.floor(i / 8) % 3) + 1}`;
     const topic = TOPICS[i % TOPICS.length];
     const text =
       i === 455

@@ -12,10 +12,12 @@ import type { Pool } from "pg";
 import { getSharedPool } from "../db/shared-pool.server";
 import { ensureMinutesSchema } from "../fireflies/minutes-store.server";
 import { normName, suggestNames, type NameSuggestion } from "./names";
-import { factsFailReason, factsFailureNotice, ingestFailKind } from "./library-core";
+import { factsFailureNotice } from "./library-core";
+import { digestFailureNotice } from "./digest";
 import {
   canRemovePerson,
   cleanPersonName,
+  failKindOf,
   cleanSeries,
   cleanSpeakerMap,
   fullTitle,
@@ -24,7 +26,6 @@ import {
   ownerPickToTriage,
   participantsWithSpeakers,
   peopleList,
-  segmentsFor,
   seriesOptions,
   speakerRows,
   validateTitle,
@@ -144,6 +145,10 @@ export interface MeetingListItem {
   trinnexState: string | null;
   /** AC-C5: "Facts not extracted: AI quota exhausted" (or the kind) when the passages went in without facts. */
   factsNotice: string | null;
+  /** Memory v2 (AC-W22): "Digest not created (<kind>)" when the meeting went in without its digest. */
+  digestNotice?: string | null;
+  /** Memory v2 (AC-W39/W40): the failure kind of a FAILED memory ingest ("ingest_failed:<kind>" -> "<kind>"). */
+  failKind?: string | null;
 }
 
 interface MeetingDbRow {
@@ -185,6 +190,8 @@ const listItem = (r: MeetingDbRow, fileTitle?: string | null): MeetingListItem =
     triaged: !!r.triaged_at,
     trinnexState: r.trinnex_state,
     factsNotice: factsFailureNotice(r.trinnex_error),
+    digestNotice: digestFailureNotice(r.trinnex_error),
+    failKind: r.trinnex_state === "failed" ? (failKindOf(r.trinnex_error) ?? "error") : null,
   };
 };
 
@@ -291,7 +298,7 @@ export interface SaveResult {
   ok: true;
   title: string;
   notes: string[];
-  /** "ingested" | "not_configured" | "failed" | "skipped" */
+  /** Memory v2 (AC-W36): "queued" | "not_configured" | "skipped". The save never ingests inline any more. */
   memory: string;
   fileRenamed: boolean | null;
 }
@@ -322,12 +329,18 @@ export async function saveMeeting(caller: Caller, input: SaveInput): Promise<Sav
   const notes: string[] = [];
 
   // 1. The triage fields. `title` (the Fireflies original) is NEVER written here (AC-T1/T2).
+  // Memory v2 (AC-W36): "add to memory" only ENQUEUES -- a new generation for the queued worker
+  // (meeting-ingest.server.ts), attempts reset, the owner key the memory rows are stamped with. No model call here.
   await pool().query(
     `UPDATE chat.fireflies_meetings SET display_title = $2, series = $3, participants = $4, speaker_map = $5::jsonb,
         title_with_participants = $6, triaged_at = now(), trinnex_state = CASE WHEN $7 THEN 'queued' ELSE trinnex_state END,
+        trinnex_generation = CASE WHEN $7 THEN trinnex_generation + 1 ELSE trinnex_generation END,
+        trinnex_attempts = CASE WHEN $7 THEN 0 ELSE trinnex_attempts END,
+        trinnex_error = CASE WHEN $7 THEN NULL ELSE trinnex_error END,
+        trinnex_owner = CASE WHEN $7 THEN $9 ELSE trinnex_owner END,
         updated_at = now()
       WHERE meeting_id = $1 AND owner_email = ANY($8::text[])`,
-    [input.meetingId, title, series, participants, JSON.stringify(speakerMap), !!input.withParticipants, !!input.addToMemory, s.owners],
+    [input.meetingId, title, series, participants, JSON.stringify(speakerMap), !!input.withParticipants, !!input.addToMemory, s.owners, s.owners[0]],
   );
 
   // 2. Owners, through the EXISTING triage (same targets, same store, AC-T12/T13; decision Q4).
@@ -364,68 +377,47 @@ export async function saveMeeting(caller: Caller, input: SaveInput): Promise<Sav
   }
 
   // 4. Trinnex memory (brief step 7, section 10). Never fails the save.
+  // Memory v2 (AC-W36): the save makes NO embedding, extraction or digest call. Step 1 already queued a new generation;
+  // the heartbeat's queued worker (meeting-ingest.server.ts processDueMeetingIngests) ingests it, resumably, with
+  // passages, work facts, the digest and the action items. The owner sees "Queued" until it is "In Trinnex memory".
   let memory = "skipped";
-  let factsError: string | null = null;
-  let ingestKind: string | null = null;
-  let failKind: string | null = null;
   if (input.addToMemory) {
     const mem = await import("./memory.server");
     if (!mem.trinnexConfigured()) {
       memory = "not_configured";
       notes.push("Trinnex memory is not set up yet.");
+      await pool()
+        .query(`UPDATE chat.fireflies_meetings SET trinnex_state = 'not_configured', updated_at = now() WHERE meeting_id = $1 AND owner_email = ANY($2::text[])`, [
+          input.meetingId,
+          s.owners,
+        ])
+        .catch(() => {});
     } else {
-      try {
-        // AC-M4 / RT-I4: each passage keeps the ORIGINAL speaker label next to the mapped person.
-        const segments = segmentsFor(sentences, speakerMap).map((x) => ({
-          text: x.text,
-          speaker: x.speaker,
-          speakerLabel: x.speakerLabel,
-          at: x.at,
-        }));
-        const r = await mem.ingestTrinnexSource({
-          sourceId: input.meetingId,
-          sourceKind: "meeting",
-          title: shown,
-          firefliesTitle: row.title ?? null, // AC-M4: the title as Fireflies sent it (S-C8 fallback)
-          date: iso(row.meeting_at),
-          series,
-          participants,
-          segments,
-          ownerEmail: s.owners[0], // AC-C7: the same resolved email the library rows and search_trinnex use
-        });
-        memory = "ingested";
-        // AC-C5: passages stored; a fact-extraction failure is recorded by KIND and shown on the meeting.
-        if (r.factsFailure) {
-          factsError = factsFailReason(r.factsFailure);
-          const n = factsFailureNotice(factsError);
-          if (n) notes.push(`${n}.`);
-        }
-        console.log("[trinnex-meetings] ingested", input.meetingId, r.chunks, r.facts);
-      } catch (e) {
-        memory = "failed";
-        // AC-C5 (verifier loop 1): an embedding failure carries its KIND (TrinnexEmbedError.kind, already sent to
-        // the ai-quota alert by the memory lane); record it on the meeting instead of a bare "ingest_failed".
-        const k = (e as { kind?: unknown })?.kind;
-        if (typeof k === "string" && /^[a-z0-9_ ]{1,64}$/i.test(k)) ingestKind = k;
-        // 2026-12-01: a non-embedding failure records its KIND too (never the message), so a failed save says why.
-        failKind = ingestKind ?? ingestFailKind(e);
-        console.error("[trinnex-meetings] ingest failed", failKind);
-        notes.push(
-          ingestKind === "no_api_key"
-            ? "Saved, but not added to Trinnex memory: the AI key is not set."
-            : /insufficient_quota/.test(ingestKind ?? "")
-              ? "Saved, but not added to Trinnex memory: AI quota exhausted. Try again later."
-              : "Saved, but adding it to Trinnex memory failed. Try again later.",
-        );
-      }
+      memory = "queued";
+      console.log("[trinnex-meetings] queued", input.meetingId);
     }
-    await pool()
-      .query(`UPDATE chat.fireflies_meetings SET trinnex_state = $2, trinnex_error = $3, updated_at = now() WHERE meeting_id = $1`, [
-        input.meetingId,
-        memory,
-        memory === "failed" ? `ingest_failed:${failKind ?? "error"}`.slice(0, 80) : factsError,
-      ])
-      .catch(() => {});
   }
   return { ok: true, title: shown, notes, memory, fileRenamed };
+}
+
+/**
+ * AC-W40: Retry a meeting whose memory ingest FAILED. Re-queues a NEW generation with attempts reset, WITHOUT
+ * re-entering triage: the title, series, speaker map and owners already saved are what the worker uses. Owner-scoped.
+ */
+export async function retryMeetingIngest(caller: Caller, meetingId: string): Promise<{ ok: true; memory: string } | { ok: false; error: string }> {
+  const s = await scope(caller);
+  if (!s) return { ok: false, error: "Sign-in required." };
+  const mem = await import("./memory.server");
+  if (!mem.trinnexConfigured()) return { ok: false, error: "Trinnex memory is not set up yet." };
+  await ensureMinutesSchema();
+  const r = await pool().query(
+    `UPDATE chat.fireflies_meetings SET trinnex_state = 'queued', trinnex_generation = trinnex_generation + 1, trinnex_attempts = 0,
+        trinnex_error = NULL, trinnex_owner = COALESCE(trinnex_owner, $3), updated_at = now()
+      WHERE meeting_id = $1 AND owner_email = ANY($2::text[]) AND trinnex_state = 'failed' AND triaged_at IS NOT NULL
+      RETURNING meeting_id`,
+    [meetingId, s.owners, s.owners[0]],
+  );
+  if (!r.rows.length) return { ok: false, error: "That meeting isn't waiting for a retry." };
+  console.log("[trinnex-meetings] retry queued", meetingId);
+  return { ok: true, memory: "queued" };
 }

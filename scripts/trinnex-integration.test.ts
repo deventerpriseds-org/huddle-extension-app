@@ -298,5 +298,7 @@ t("INT1 Library and Meetings call the REAL ingest and delete; no stub remains", 
   const libSrc = readFileSync(`${SRC}/trinnex/library.server.ts`, "utf8");
   expect(libSrc).toContain("mem.ingestTrinnexSource(");
   expect(libSrc).toContain("mem.deleteTrinnexSource(");
-  expect(readFileSync(`${SRC}/trinnex/meetings.server.ts`, "utf8")).toContain("mem.ingestTrinnexSource(");
+  // Memory v2 (AC-W36): the meeting ingest moved out of the save request into the queued worker.
+  expect(readFileSync(`${SRC}/trinnex/meeting-ingest.server.ts`, "utf8")).toContain("mem.ingestTrinnexSource(");
+  expect(readFileSync(`${SRC}/trinnex/meeting-ingest.server.ts`, "utf8")).toContain("mem.deleteTrinnexSource(");
 });

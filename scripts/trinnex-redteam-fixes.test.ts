@@ -182,7 +182,8 @@ t("META1 a meeting passage stores the Fireflies title and the ORIGINAL speaker l
   expect(chunks[0].metadata.fireflies_title).toBe("Test-Weekly sync");
   expect(chunks[0].metadata.speaker_label).toBe("Speaker 1");
   expect(chunks[0].metadata.speaker).toBe("Michael R.");
-  const src = readFileSync(`${LIB}/trinnex/meetings.server.ts`, "utf8");
+  // Memory v2 (AC-W36): the queued worker builds the meeting's ingest input now (meetings.server only enqueues).
+  const src = readFileSync(`${LIB}/trinnex/meeting-ingest.server.ts`, "utf8");
   expect(src).toContain("speakerLabel: x.speakerLabel");
   expect(src).toMatch(/firefliesTitle: row\.title/);
 });

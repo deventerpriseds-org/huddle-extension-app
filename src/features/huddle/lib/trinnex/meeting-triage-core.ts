@@ -355,3 +355,26 @@ export function matchNamedFiles(
   }
   return out;
 }
+
+// ── Memory v2 (2026-12-01): the meeting's Trinnex memory state, shown in Meetings (pure; the client imports these) ──
+
+/** AC-W39/W40: "ingest_failed:<kind>" -> "<kind>", else null. */
+export function failKindOf(error: string | null | undefined): string | null {
+  const m = /^ingest_failed:(.+)$/.exec(String(error ?? ""));
+  return m ? m[1] : null;
+}
+
+/** AC-W39/W40: the list badge. A failed ingest always shows "Failed (<kind>)", never an in-progress state forever. */
+export function memoryStateLabel(state: string | null | undefined, failKind: string | null | undefined): string | null {
+  if (state === "ingested") return "In Trinnex memory";
+  if (state === "queued" || state === "ingesting") return "Queued for Trinnex memory";
+  if (state === "failed") return `Failed (${failKind || "error"})`;
+  if (state === "not_configured") return "Trinnex memory not set up";
+  return null;
+}
+
+/** AC-W36: the save toast head line. "Queued", never "added": the ingest has not run when the save returns. */
+export function saveToastHead(addToMemory: boolean, memory: string): string {
+  if (!addToMemory) return "Saved without adding to memory.";
+  return memory === "queued" ? "Saved. Queued for Trinnex memory." : "Saved.";
+}
