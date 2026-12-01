@@ -69,3 +69,31 @@ New findings:
 
 Whether Teams/Graph can emit G1's raw `<a "` body from a user (the composer escapes `<` as `&lt;`) is unverified; a
 Graph-API sender can.
+
+### C4 library.server.ts storage -- **CONFIRMED**
+
+Read `library.server.ts:76-96` (DDL) and `:731-880`. Probes (`verify-teams-links-attack-4.test.ts`, "C4 controls", 3/3 pass):
+- 1000 messages x 25 links through `saveTeamsLinks` with a fake pool: 25 000 rows written in several statements, each
+  statement **4 400 params** (400 rows x 11, `LINK_BATCH` `:754`) < 65 535; no statement contains `category_override`;
+  every statement is `ON CONFLICT (owner_email, chat_id, message_id, url) DO UPDATE`; no key repeats inside one
+  statement. Postgres's "cannot affect row a second time" error cannot arise: `teams-log.ts:328-333` keeps one message
+  per (chatId, messageId) (last copy wins) and the extractor keeps one link per URL per message.
+- `message_url`: `javascript:` and `data:` webUrl -> null; `https://...` kept (`cleanUrl` at `:771`). Owner lower-cased.
+- `dedupeTeamsLinks`: one row per URL, newest first; for a URL re-shared after a Move-to (newest row override null),
+  the newest NON-NULL override ("Finance", not the older "Old") is kept -- loop-1 D2 fixed.
+- `setTeamsLinkCategory` (`:866-879`): `UPDATE ... WHERE lower(owner_email) = ANY($1) AND url = $2`, so null clears every
+  row of the URL in the caller's owner set; `cleanCategory` (`library-core.ts:138`) never returns null (empty ->
+  "General"), so a bad name cannot silently clear. `listTeamsLinks` is scoped by the same `ANY($1)`.
+
+Observation (LOW, not a claim failure): `listTeamsLinks` fetches `ORDER BY sent_at DESC LIMIT 5000` BEFORE the dedupe.
+Rows inserted after a Move-to carry no override; if an owner passes 5 000 link rows, a URL whose only override-bearing
+rows are older than the 5 000th row shows as automatic. Needs >5 000 stored links.
+
+### C7 scoping -- **CONFIRMED** (known caveat unchanged)
+
+`library.functions.ts:37-62`: `listTrinnexLibraryFn` resolves `callerEmail(caller)` (empty -> empty listing), then
+`callerOwners(caller)` (`proposals.server.ts:275-280`, `scopeOf(resolved email, [entra_email])`), falling back to
+`[email]`, and passes that set to `listTeamsLinks`. `setTeamsLinkCategoryFn` (`:201-216`) does the same and passes the set
+to `setTeamsLinkCategory`; zod limits url to 2048 and category to 200. **Caveat state, as instructed (not
+re-litigated):** `callerEmail` still trusts `caller.entra_email` as sent by the client (`:15-19`, falls back to it when
+`resolveTaskEmail` returns nothing). Unchanged since loop 1; owner decision still pending.
