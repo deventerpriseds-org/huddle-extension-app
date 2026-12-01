@@ -69,6 +69,13 @@ export function memoryNotices(r: Pick<TrinnexIngestResult, "factsFailure" | "dig
   return parts.length ? parts.join("|").slice(0, 200) : null;
 }
 
+/** Pure (fix round 2, VQ1): may this run's queue fingerprint be stored as "in sync"? Only when the copy RAN without
+ *  a failure, or there were no action items to copy. Fail closed: no result = not in sync. */
+export function actionsInSync(r: Pick<TrinnexIngestResult, "actions">, queued: number): boolean {
+  if (r.actions) return !r.actions.failure;
+  return queued === 0;
+}
+
 /** Pure: a run's failure KIND (never message text): a TrinnexEmbedError kind, an error code or class, else "error". */
 export function runFailKind(e: unknown): string {
   const k = (e as { kind?: unknown })?.kind;
@@ -120,9 +127,11 @@ export async function runMeetingIngest(m: ClaimedMeeting, deps: MeetingQueueDeps
       console.info(`[trinnex-meeting-ingest] cancelled meeting=${m.meetingId}`);
       return { outcome: "cancelled" };
     }
-    // Fix round 1 (RT-Q1): a FAILED action-item copy must not be fingerprinted as in sync, or the heartbeat re-sync
-    // (which skips a meeting whose stored fingerprint equals the queue's) would never retry it.
-    await deps.finish(m.meetingId, m.generation, "ingested", memoryNotices(r), r.actions?.failure ? null : payload.actionsHash);
+    // Fix round 1 (RT-Q1) + round 2 (VQ1): the queue fingerprint is stored ONLY on affirmative evidence that the copy
+    // happened (a result with no failure), or when there was nothing to copy. A run that skipped the copy (0 passages:
+    // memory.server copies actions only after a passage is written) or failed it stores null, so the heartbeat re-sync
+    // (which skips a meeting whose stored fingerprint equals the queue's) copies them on its next tick.
+    await deps.finish(m.meetingId, m.generation, "ingested", memoryNotices(r), actionsInSync(r, payload.actions.length) ? payload.actionsHash : null);
     console.info(
       `[trinnex-meeting-ingest] ingested meeting=${m.meetingId} passages=${r.chunks} facts=${r.facts} digests=${r.digests ?? 0} actions=${payload.actions.length}`,
     );
@@ -337,6 +346,14 @@ export async function processDueMeetingIngests(limit = 1): Promise<number> {
  */
 export async function syncChangedMeetingActions(max = 20): Promise<number> {
   let synced = 0;
+  // Fix round 2 (VQ2): one meeting's (or one owner's) THROWN copy is counted and logged by kind, and the loop moves on;
+  // round 1 had one try around the whole loop, so a single persistent throw stopped every later meeting, every tick.
+  let failed = 0;
+  const failKinds = new Set<string>();
+  const noteFailure = (e: unknown) => {
+    failed++;
+    failKinds.add(runFailKind(e));
+  };
   try {
     const p = await pool();
     const r = await p.query(
@@ -353,34 +370,49 @@ export async function syncChangedMeetingActions(max = 20): Promise<number> {
     const byOwner = new Map<string, typeof rows>();
     for (const row of rows) byOwner.set(String(row.owner).toLowerCase(), [...(byOwner.get(String(row.owner).toLowerCase()) ?? []), row]);
     for (const [owner, list] of byOwner) {
-      const q = await readQueue(await ownerAliases(owner));
+      let q: Awaited<ReturnType<typeof readQueue>>;
+      try {
+        q = await readQueue(await ownerAliases(owner));
+      } catch (e) {
+        noteFailure(e);
+        continue;
+      }
       for (const row of list) {
-        if (synced >= max) return synced;
-        const { actions, actionsHash, knownIds } = await actionsFrom(row.meeting_id, q, owner);
-        if (actionsHash === row.trinnex_actions_hash) continue;
-        const participants = row.participants ?? [];
-        const res = await mem.syncTrinnexActionItems(
-          {
-            sourceId: row.meeting_id,
-            ownerEmail: owner,
-            title: core.fullTitle(row.display_title || row.title || "Untitled meeting", participants, !!row.title_with_participants),
-            firefliesTitle: row.title,
-            date: row.meeting_at == null ? null : row.meeting_at instanceof Date ? row.meeting_at.toISOString() : String(row.meeting_at),
-            series: row.series,
-            participants,
-          },
-          actions,
-          undefined,
-          { knownProposalIds: knownIds },
-        );
-        if (res !== "cancelled" && !res.failure) {
-          await p.query(`UPDATE chat.fireflies_meetings SET trinnex_actions_hash = $2 WHERE meeting_id = $1 AND trinnex_state = 'ingested'`, [row.meeting_id, actionsHash]);
-          synced++;
+        if (synced >= max) break;
+        try {
+          const { actions, actionsHash, knownIds } = await actionsFrom(row.meeting_id, q, owner);
+          if (actionsHash === row.trinnex_actions_hash) continue;
+          const participants = row.participants ?? [];
+          const res = await mem.syncTrinnexActionItems(
+            {
+              sourceId: row.meeting_id,
+              ownerEmail: owner,
+              title: core.fullTitle(row.display_title || row.title || "Untitled meeting", participants, !!row.title_with_participants),
+              firefliesTitle: row.title,
+              date: row.meeting_at == null ? null : row.meeting_at instanceof Date ? row.meeting_at.toISOString() : String(row.meeting_at),
+              series: row.series,
+              participants,
+            },
+            actions,
+            undefined,
+            { knownProposalIds: knownIds },
+          );
+          if (res !== "cancelled" && !res.failure) {
+            await p.query(`UPDATE chat.fireflies_meetings SET trinnex_actions_hash = $2 WHERE meeting_id = $1 AND trinnex_state = 'ingested'`, [row.meeting_id, actionsHash]);
+            synced++;
+          } else if (res !== "cancelled" && res.failure) {
+            failed++;
+            failKinds.add(res.failure);
+          }
+        } catch (e) {
+          noteFailure(e);
         }
       }
+      if (synced >= max) break;
     }
   } catch (e) {
-    console.error(`[trinnex-meeting-ingest] action sync failed kind=${runFailKind(e)}`);
+    noteFailure(e);
   }
+  if (failed) console.error(`[trinnex-meeting-ingest] action sync failures=${failed} kinds=${[...failKinds].join(",").slice(0, 200)}`);
   return synced;
 }

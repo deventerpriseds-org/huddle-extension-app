@@ -490,3 +490,117 @@ test("R2-I1 end to end: an instruction in one speaker's passage withholds the NE
   expect(r.chunks).toBe(3);
   expect(st.facts.map((f: any) => f.object)).toEqual(["March 14"]);
 });
+
+// ═══ ACTION RE-SYNC + RE-MAP SEARCH (verifier rows moved verbatim from scripts/verify-v2/ingest-remap-personal.test.ts) ═══
+// ── 1b. a meeting whose transcript produced NO passages: its action items are never copied, yet the fingerprint is
+//        stored as in sync, so the heartbeat re-sync never copies them either (AC-W24/W26) ────────────────────────
+const W = await import(`${SRC}/trinnex/meeting-ingest.server.ts`);
+const ai = await import(`${SRC}/trinnex/action-items.ts`);
+test("VQ1 a run that copied no action items (0 passages) never stores the queue fingerprint as in sync", async () => {
+  const st = createFakeTrinnexStore();
+  mem.__setTrinnexDepsForTest({
+    getPool: () => st.pool,
+    configured: () => true,
+    embed: async () => [0.1, 0.2, 0.3],
+    extractTriples: async () => ({ triples: [], failureKind: null }),
+    generateDigest: async () => ({ failureKind: "not_expected" }),
+    reportFailure: async () => {},
+  } as never);
+  const recs = ai.actionRecordsFor("ff-verify-empty", [{ id: "prop-e1", meetingId: "ff-verify-empty", state: "proposed", title: "Test-Send the quarry figures", evidence: "Test-Send the quarry figures", assignee: null }], "Test");
+  const hash = ai.actionsFingerprint(recs);
+  const finishes: Array<{ state: string; hash: string | null }> = [];
+  await W.runMeetingIngest(
+    { meetingId: "ff-verify-empty", ownerEmail: OWNER, generation: 1, startedGeneration: null },
+    {
+      // e.g. the transcript row was not found for the owner aliases: segments come back empty
+      load: async () => ({ ingest: { sourceId: "ff-verify-empty", sourceKind: "meeting", title: "Test-Empty", date: null, participants: [], segments: [], ownerEmail: OWNER, digest: true, actionItems: recs }, actions: recs, actionsHash: hash }),
+      ingest: (input: any) => mem.ingestTrinnexSource(input),
+      removeMemory: async () => {},
+      isCurrent: async () => true,
+      markStarted: async () => {},
+      progress: async () => {},
+      finish: async (_i: string, _g: number, state: string, _e: string | null, h: string | null) => void finishes.push({ state, hash: h }),
+    } as never,
+    () => () => {},
+  );
+  const copied = st.chunks.filter((c: any) => c.metadata.kind === "action_item").length;
+  // Either the item was copied, or the fingerprint is not claimed (so the re-sync will copy it).
+  expect(copied === recs.length || finishes[0].hash === null).toBe(true);
+});
+
+// ── 2. speaker re-map search (AC-W16 / W47) with new shapes ─────────────────────────────────────────────────────
+type Row = { id: string; source: string; text: string; metadata: Record<string, unknown> };
+function filteringPool(rows: Row[], facts: Array<{ chunk: string; subject: string; predicate: string; object: string }>) {
+  return {
+    query: async (sql: string, params: any[] = []) => {
+      if (/SELECT source, metadata FROM rag_chunks/.test(sql)) return { rows: rows.map((r) => ({ source: r.source, metadata: r.metadata })) };
+      if (/FROM rag_triples t JOIN rag_chunks c/.test(sql)) {
+        const line = sql.split("\n").find((l) => l.includes("COALESCE(c.metadata->>'speaker_label'")) ?? "";
+        const k = /= ANY\(\$(\d+)::text\[\]\)/.exec(line);
+        const keys: string[] | null = k ? params[Number(k[1]) - 1] : null;
+        const out = [];
+        for (const f of facts) {
+          const c = rows.find((r) => r.id === f.chunk)!;
+          const key = `${c.source}|${String(c.metadata.speaker_label ?? c.metadata.speaker ?? "").toLowerCase()}`;
+          if (keys && !keys.includes(key)) continue;
+          out.push({ subject: f.subject, predicate: f.predicate, object: f.object, source: c.source, text: c.text, metadata: c.metadata });
+        }
+        return { rows: out };
+      }
+      if (/ORDER BY embedding/.test(sql)) {
+        let out = rows;
+        const src = /source = ANY\(\$(\d+)::text\[\]\)/.exec(sql);
+        if (src) out = out.filter((r) => (params[Number(src[1]) - 1] as string[]).includes(r.source));
+        for (const mm of sql.matchAll(/lower\(metadata->>\$(\d+)\) = lower\(\$(\d+)\)/g)) {
+          const key = String(params[Number(mm[1]) - 1]);
+          const v = String(params[Number(mm[2]) - 1]).toLowerCase();
+          out = out.filter((r) => String(r.metadata[key] ?? "").toLowerCase() === v);
+        }
+        return { rows: out.map((r) => ({ ...r, scope: "global", agent_id: null, created_at: new Date(), author_agent_ids: [], score: 0.9 })) };
+      }
+      return { rows: [] };
+    },
+  };
+}
+const SRCM = "trinnex:meeting:ff-verify-remap";
+const md = (speaker: string, label: string, at: string) => ({
+  owner_email: OWNER, title: "Test-Verifier remap", date: "2026-11-12", kind: "transcript", sourceId: "ff-verify-remap", speaker, speaker_label: label, at,
+});
+const deps = (pool: unknown, maps: Map<string, Record<string, string>>) =>
+  mem.__setTrinnexDepsForTest({
+    getPool: () => pool as never,
+    configured: () => true,
+    embed: async () => [0.1, 0.2, 0.3],
+    extractTriples: async () => ({ triples: [], failureKind: null }),
+    generateDigest: async () => ({ failureKind: "not_expected" }),
+    reportFailure: async () => {},
+    liveSources: async (_o: string, keys: string[]) => ({ live: new Set(keys), removingSince: new Map(), meetingsChecked: true, speakerMaps: maps }),
+  } as never);
+
+test("VR1 two labels mapped to Robin at ingest, then Speaker 3 re-mapped to Casey: 'what did Robin say' returns only Speaker 1", async () => {
+  const rows: Row[] = [
+    { id: "r1", source: SRCM, text: "Robin line about the harbor rollout.", metadata: md("Robin Vale", "Speaker 1", "00:10") },
+    { id: "r3", source: SRCM, text: "Casey line about the harbor rollout.", metadata: md("Robin Vale", "Speaker 3", "00:50") },
+  ];
+  deps(filteringPool(rows, [{ chunk: "r3", subject: "Speaker 3", predicate: "commitment: will own", object: "harbor rollout" }]), new Map([[SRCM, { "Speaker 1": "Robin Vale", "Speaker 3": "Casey Fold" }]]));
+  const r: any = await mem.searchTrinnex({ query: "harbor rollout", speaker: "Robin" }, OWNER);
+  expect((r.results ?? []).map((x: any) => x.quote)).toEqual(["Robin line about the harbor rollout."]);
+  expect((r.facts ?? []).length).toBe(0);
+});
+
+test("VR2 a CLEARED mapping (map {} came back): the old name no longer filters and the citation shows the label", async () => {
+  const rows: Row[] = [{ id: "c1", source: SRCM, text: "Line about the quarry budget.", metadata: md("Robin Vale", "Speaker 2", "00:10") }];
+  deps(filteringPool(rows, []), new Map([[SRCM, {}]]));
+  const old: any = await mem.searchTrinnex({ query: "quarry budget", speaker: "Robin" }, OWNER);
+  expect(old.status).not.toBe("ok");
+  const all: any = await mem.searchTrinnex({ query: "quarry budget" }, OWNER);
+  expect(all.results.map((x: any) => x.speaker)).toEqual(["Speaker 2"]);
+});
+
+test("R2-Q1 (pure) the fingerprint is claimed only on affirmative evidence of a copy", () => {
+  expect(W.actionsInSync({}, 2)).toBe(false); // the copy never ran (0 passages) and there were items: not in sync
+  expect(W.actionsInSync({}, 0)).toBe(true); // nothing to copy
+  expect(W.actionsInSync({ actions: { added: 0, removed: 0, failure: "429 insufficient_quota" } }, 2)).toBe(false);
+  expect(W.actionsInSync({ actions: { added: 2, removed: 0, failure: null } }, 2)).toBe(true);
+  expect(W.actionsInSync({ actions: { added: 0, removed: 1, failure: null } }, 0)).toBe(true); // stale copies removed
+});
