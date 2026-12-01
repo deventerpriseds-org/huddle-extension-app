@@ -362,3 +362,35 @@ describe("verifier loop 2 regressions", () => {
     expect(u(h(body))).toEqual(["https://own.example/z"]);
   });
 });
+
+// --- Verifier loop 3 regressions (VERIFY-teams-links-3.md, branch claude_verify-teams-links-3) -----------------------
+describe("verifier loop 3 regressions", () => {
+  const h = (c: string) => ({ body: { contentType: "html", content: c } });
+  const u = (m: Record<string, unknown>) => extractTeamsLinks(m).map((l) => l.url);
+  const ms = (f: () => unknown) => {
+    const s = performance.now();
+    f();
+    return performance.now() - s;
+  };
+
+  test("X1 (F1) a quote inside an UNQUOTED attribute value cannot smuggle a second href", () => {
+    expect(u(h('<a title=x"href=https://evil.example/" href="https://good.example/">good</a>'))).toEqual(["https://good.example/"]);
+    expect(u(h("<a title=x'href=https://evil.example/' href='https://good.example/'>good</a>"))).toEqual(["https://good.example/"]);
+    expect(u(h('<a "href=https://evil.example/" href="https://good.example/">g</a>'))).toEqual(["https://good.example/"]);
+  });
+
+  test("X2 (F2) a '<' + 20 KB of letters and 20 KB of '<blockquote ' with no '>' stay fast", () => {
+    expect(ms(() => extractTeamsLinks(h(`<${"a".repeat(20_000)}`)))).toBeLessThan(300);
+    expect(ms(() => extractTeamsLinks(h("<blockquote ".repeat(1_700))))).toBeLessThan(300);
+  });
+
+  test("X3 (F3) a NUL in a link name or attachment name is removed", () => {
+    expect(extractTeamsLinks(h('<a href="https://ok.example/">a&#0;b</a>'))[0].name).toBe("ab");
+    expect(extractTeamsLinks({ attachments: [{ contentType: "reference", contentUrl: "https://ok.example/f.pdf", name: "a\u0000b" }] })[0].name).toBe("ab");
+  });
+
+  test("X4 (F4) a trailing '/' (unquoted URL or '/>') does not lose the anchor's name", () => {
+    expect(extractTeamsLinks(h("<a href=https://x.example/>Click here</a>"))).toEqual([{ url: "https://x.example/", kind: "link", name: "Click here" }]);
+    expect(extractTeamsLinks(h('<a href="https://x.example/y"/>text</a>'))[0].name).toBe("text");
+  });
+});

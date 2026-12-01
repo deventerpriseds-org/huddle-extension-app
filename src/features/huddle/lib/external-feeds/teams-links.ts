@@ -97,7 +97,12 @@ export function looksLikeFile(url: string): boolean {
 
 const cleanName = (v: unknown): string | null => {
   if (typeof v !== "string") return null;
-  const s = decodeEntities(v.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim().slice(0, MAX_NAME);
+  // Verifier loop 3 (F3): control characters (a decoded NUL) are removed -- Postgres TEXT rejects a NUL.
+  const s = decodeEntities(v.replace(/<[^>]*>/g, " "))
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, MAX_NAME);
   return s || null;
 };
 
@@ -119,7 +124,9 @@ const BARE_URL = /\bhttps?:\/\/[^\s<>"']+/gi;
 const ATTRS = `((?:[^>"']|"[^"]{0,4096}"|'[^']{0,4096}'){0,8192})`;
 const ANCHOR_OPEN = new RegExp(`<a\\b${ATTRS}>`, "gi");
 /** One attribute: name, then an optional double-quoted, single-quoted or bare value. */
-const ATTR = /([^\s"'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
+// Verifier loop 3 (F1): as in HTML5, an UNQUOTED value runs to whitespace or ">" (a quote inside it is just a
+// character), and a quote only opens a value right after "=" -- so `title=x"href=https://evil/"` is one attribute.
+const ATTR = /([^\s>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
 /** Pure (verifier loop 2, R3): the value of the attribute NAMED href -- never text inside another attribute's quotes
  *  (`title="see href=..."`) and never `data-href`. */
 function hrefOf(attrs: string): string | null {
@@ -129,7 +136,8 @@ function hrefOf(attrs: string): string | null {
 /** Bodies are scanned up to this many characters (a Teams message is at most ~28 KB), which bounds the regex work on
  *  a hostile flood (verifier loop 2, R2). */
 export const MAX_BODY_SCAN = 64_000;
-const TAG = new RegExp(`<\\/?[a-z][a-z0-9-]*${ATTRS}>`, "gi");
+// Verifier loop 3 (F2): the tag name must not give characters back to the attribute run (it multiplied backtracking).
+const TAG = new RegExp(`<\\/?[a-z][a-z0-9-]*(?![a-z0-9-])${ATTRS}>`, "gi");
 
 /** Pure (verifier loop 1, D5): remove quoted history, innermost <blockquote> first, so a nested quote cannot leave
  *  the outer quote's links behind. An unclosed <blockquote> hides everything after it (it is all quote). */
@@ -184,7 +192,8 @@ export function extractTeamsLinks(m: Record<string, unknown>): TeamsLink[] {
         const openEnd = start + mm[0].length;
         if (raw === null) continue; // an <a> with no href: its text is read by the visible-text pass below
         const rest = own.slice(openEnd);
-        const close = /\/\s*$/.test(mm[1]) ? -1 : rest.search(/<\/a\s*>|<a\b/i);
+        // HTML5 ignores "/>" on <a> (verifier loop 3, F4): an anchor is closed only by its own </a>.
+        const close = rest.search(/<\/a\s*>|<a\b/i);
         const closed = close >= 0 && /^<\/a/i.test(rest.slice(close));
         const textEnd = closed ? openEnd + close : openEnd;
         visibleHtml += own.slice(at, start) + " ";
