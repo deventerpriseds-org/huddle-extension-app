@@ -19,6 +19,10 @@
   LINKS in the Trinnex Library. Teams message TEXT still is not in memory.
 - Seen in owner screenshot 12-01 (not fixed): action items "Discussion timestamp: (08:44-09:19)." extracted as real items; save
   toasts stack over the Meetings header; title fallback shows raw "transcript-<ISO>" file name.
+- REAL-DATA PREVIEW ROUTE (no DB connector, no public log): build locally (npm run build), read fn ids from .output/server/
+  *server-fn-resolver*, call read-only fns over HTTPS with caller {entra_email} (scratchpad/preview/fetch.mjs pattern). Seroval
+  CONST map: 0=null 1=undefined 2=true 3=false. Real titles go to a PRIVATE artifact only, never the repo (public) or workflow logs.
+  Balanced rule on 12-01 data: meetings 38 auto / 3 ask / 5 skip / 1 in memory; Actions email/Teams 40 auto / 1 skip.
 
 ## Priorities widget: "Move to top" in the This Week menu (2026-11-30, NOT owner-confirmed live) -- ACT:priorities-move-to-top
 Additive: one more ⋮ item on This Week rows of the LIVE Priorities widget (JourneyWidgets.tsx PriorityRow), shown when the row is 3rd or lower (row 2's Move up already does it). Reorder math is now the pure `moveInBand` (lib/tasks/band-move.ts); it still writes the full id list through `reorderWidgetBand` -> tasks.week_order, same as Move up/down. Test: `bun scripts/band-move.test.ts`.
