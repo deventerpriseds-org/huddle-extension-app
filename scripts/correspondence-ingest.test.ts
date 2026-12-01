@@ -959,5 +959,65 @@ console.log("H. STORED CONTENT (owner decision 2026-11-16): email / teams / sent
   sentFiles.etag = '"{s},1"';
 }
 
+// 2026-12-01 (Teams links -> Trinnex Library, owner option A): the pass hands ONLY messages carrying links to
+// saveTeamsLinks, under the feed owner; a failing save is reported and never fails the Teams ingest.
+{
+  const savedText = files.teamsText;
+  const savedEtag = files.teamsEtag;
+  const linkLine = JSON.stringify({
+    source: "teams",
+    synthetic: true,
+    chatId: "19:chat-links@thread.example",
+    chatName: "HUDDLE-PA-SBX- Links chat",
+    capturedUtc: "2026-11-11T23:00:00Z",
+    messages: [
+      {
+        id: "L1",
+        timestamp: "2026-11-10T15:00:00Z",
+        body: { contentType: "html", content: 'HUDDLE-PA-SBX- see <a href="https://docs.example/spec">the spec</a>' },
+        sender: { id: "user-other-1", displayName: "Pat Example" },
+        attachments: [{ contentType: "reference", contentUrl: "https://files.example/Q3.pptx", name: "Q3.pptx" }],
+      },
+      { id: "L2", timestamp: "2026-11-10T15:05:00Z", body: "HUDDLE-PA-SBX- no links here", sender: { id: "user-other-1", displayName: "Pat Example" } },
+    ],
+  });
+  files.teamsText = `${savedText.trimEnd()}\n${linkLine}\n`;
+  files.teamsEtag = '"{t},links"';
+  const saved: { owner: string; ids: string[]; links: number }[] = [];
+  const twK = makeTwin();
+  const ok = await runIngestPass(onCfg(), {
+    ...deps(twK),
+    async saveTeamsLinks(owner, ms) {
+      saved.push({ owner, ids: ms.map((m) => m.messageId), links: ms.reduce((n, m) => n + (m.links?.length ?? 0), 0) });
+      return 2;
+    },
+  });
+  t("TL-P1 only messages with links reach saveTeamsLinks, under the feed's first owner login", saved, [
+    { owner: onCfg().ownerLogins[0], ids: ["L1"], links: 2 },
+  ]);
+  t("TL-P2 the Teams report carries the saved-link count", [ok.sources.teams?.status, ok.sources.teams?.links], ["ok", 2]);
+
+  files.teamsEtag = '"{t},links2"';
+  const twF = makeTwin();
+  const failed = await runIngestPass(onCfg(), {
+    ...deps(twF),
+    async saveTeamsLinks() {
+      throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+    },
+  });
+  t("TL-P3 a failing link save never fails the Teams ingest: status ok, new rows stored, error category recorded", [
+    failed.sources.teams?.status,
+    (failed.sources.teams?.new ?? 0) > 0,
+    typeof failed.sources.teams?.linksStatus === "string" && failed.sources.teams!.linksStatus!.startsWith("error:"),
+  ], ["ok", true, true]);
+
+  files.teamsEtag = '"{t},links3"';
+  const twN = makeTwin();
+  const none = await runIngestPass(onCfg(), deps(twN));
+  t("TL-P4 a caller without saveTeamsLinks behaves exactly as before (no links key in the report)", "links" in (none.sources.teams ?? {}), false);
+  files.teamsText = savedText;
+  files.teamsEtag = savedEtag;
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

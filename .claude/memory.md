@@ -4249,3 +4249,5 @@ here as fact three times before being checked.)
   is URGENT -> bell + Iris chat (dm-iris-chase, push) + self-email, once per incident (feed-staleness 'incomplete'
   state reads chat.external_feed_state.last_status; email/sent only). Container restarted 3x in ~30 min and killed
   verifier loop 5 twice -- commit+push per step.
+
+- 2026-12-01 Teams links -> Trinnex Library (ACT:teams-links-to-library): the Teams file is REPLACED by each flow run (backfill workflow notes) but the newest version already held all 814 msgs on 2026-12-01; history across versions is read by correspondence-backfill.yml `teams_links_only=true` (links only, no ledger work). Attachments arrive as Graph `attachments[]` {contentType:"reference", contentUrl, name} -- 27 file URLs proven by dry run. Files can't be fetched by Huddle (Trinnex tenant refuses the Graph app) -> rows open in Teams/SharePoint. Grouper = binTeamsLinks in library-core (extends suggestCategory; roster = Library categories; no stored bins except owner Move-to in teams_links.category_override).

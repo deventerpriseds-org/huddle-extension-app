@@ -28,6 +28,7 @@ import {
   type LedgerStore,
   type ProcessOutcome,
   type SourceItem,
+  type TeamsMessage,
 } from "./source-item";
 
 export type EmailFileRead =
@@ -44,6 +45,10 @@ export interface PassDeps {
   /** 2026-11-16: the existing Sent Items reader (readFeed(cfg,"sent")), the same one reply settling uses. Absent =>
    *  Sent Items are not stored (a caller that predates it behaves exactly as before). */
   readSent?(cfg: OneDriveFeedsConfig): Promise<EmailFileRead>;
+  /** 2026-12-01: store each Teams message's attachments + links for the Trinnex Library (trinnex.teams_links).
+   *  Called after the Teams ledger write; returns rows written. A failure is reported (`linksStatus`), never fatal.
+   *  Absent => links are not stored (a caller that predates it behaves exactly as before). */
+  saveTeamsLinks?(owner: string, messages: TeamsMessage[]): Promise<number>;
   /** Every processor that exists; the pass runs only those the config switches on. */
   processors: ItemProcessor[];
   now(): number;
@@ -57,6 +62,10 @@ export interface SourceReport {
   unchanged?: number;
   skipped?: number;
   reopened?: number;
+  /** Teams only (2026-12-01): link/attachment rows saved for the Trinnex Library this pass. */
+  links?: number;
+  /** Teams only: set when saving links failed (error category only). */
+  linksStatus?: string;
 }
 
 export interface PassResult {
@@ -200,6 +209,14 @@ export async function runIngestPass(
         const items = parsed.messages.map((m) => teamsSourceItem(m, { path: r.path, itemId: r.itemId, etag: r.etag }));
         const rep = await ingest("teams", items, r.etag, cur?.etag ?? null);
         rep.skipped = parsed.skippedLines + parsed.skippedMessages;
+        if (deps.saveTeamsLinks) {
+          const withLinks = parsed.messages.filter((m) => m.links?.length);
+          try {
+            rep.links = withLinks.length ? await deps.saveTeamsLinks(owner, withLinks) : 0;
+          } catch (e) {
+            rep.linksStatus = `error:${errorCategory(e)}`; // the Library list is a side view: never fails the ingest
+          }
+        }
         await deps.recordTeamsStatus(cfg, "ok", teamsParseNote(parsed, r.tailSkippedBytes ?? 0), r.etag);
         result.sources.teams = rep;
       } else {
