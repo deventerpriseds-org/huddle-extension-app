@@ -5626,3 +5626,4 @@ tagged as action needed category" (old-category recovery dropped).
 - [x] Live UAT 46554560402 10/10 (390x844): 11 starred rows match the Priorities tab, 7 due rows with day + no star, Move to bottom in menu.
 - [ ] Owner confirms live (tomorrow's schedule built around the new stars; menu + split look right).
 
+- LIVE fix round 2026-12-01: PR #312 squash 78640669, deploy-swa 46561107542 success; backfill re-run 46561336720 (97 URLs, 28 files -- one more found than before); DB check 46562079806: 104 rows / 97 URLs / 0 stale / 0 raw-space / 0 non-http message links. UI UAT 23/23 at 1000x680 (46562434366) and 390x844 (46562438843). Verifier loops 1-3 findings closed except F5 (backlog) and D1 (owner decision). NOT yet owner-confirmed in his own browser.
