@@ -233,6 +233,11 @@ describe("router-like grouper (binTeamsLinks)", () => {
     expect(got.map((r) => [r.category, r.binnedBy])).toEqual([["Finance", "hint"], ["Finance", "hint"], ["Finance", "chat"], ["General", "general"]]);
   });
 
+  test("TB4b ONE hinted item is not enough to pull its whole chat into a bin", () => {
+    const got = binTeamsLinks([L("https://x.example/budget.xlsx", "Pat"), L("https://x.example/zz", "Pat"), L("https://x.example/yy", "Pat")], []);
+    expect(got.map((r) => r.binnedBy)).toEqual(["hint", "general", "general"]);
+  });
+
   test("TB5 DYNAMIC: a category the owner adds re-bins on the next load with no code change", () => {
     const rows = [L("https://x.example/apollo-kickoff.pptx")];
     expect(binTeamsLinks(rows, ["General"])[0].category).toBe("General");

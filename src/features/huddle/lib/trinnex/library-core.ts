@@ -436,6 +436,9 @@ export function teamsLinkMatches(
 
 export type BinSource = "owner" | "words" | "hint" | "chat" | "general";
 
+/** Chat affinity needs this many items of the chat in one bin on their own evidence before it spreads to the rest. */
+export const CHAT_AFFINITY_MIN = 2;
+
 /** Pure: the text a Teams link is binned on -- its label, chat name and the decoded URL path (a SharePoint site or
  *  folder name, e.g. ".../sites/Finance/Shared Documents/Budgets/..." is usually the best signal). */
 export function teamsBinSignal(row: { url: string; name: string | null; chatName: string | null }): string {
@@ -494,6 +497,9 @@ export function binTeamsLinks<T extends { url: string; name: string | null; chat
     let best: string | null = null;
     let n = 0;
     for (const [c, k] of m) if (k > n) (best = c), (n = k);
-    return best ? { ...r, category: best, binnedBy: "chat" as BinSource } : r;
+    // Real data (dry run 46551451909): with ONE hinted item enough, 17 hints spread to 46 more items -- a single budget
+    // link pulled a whole chat into Finance. A chat's bin spreads only when CHAT_AFFINITY_MIN of its items got there on
+    // their own evidence.
+    return best && n >= CHAT_AFFINITY_MIN ? { ...r, category: best, binnedBy: "chat" as BinSource } : r;
   });
 }
