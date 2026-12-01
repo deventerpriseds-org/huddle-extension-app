@@ -10,6 +10,10 @@ SUPERSEDES:    nothing.
 SUPERSEDED-BY: nothing -- current.
 EVIDENCE:      scripts/redteam-v2/*.test.ts (each CONFIRMED row's test FAILS on cb9277fc); offline only, fakes only, no
                live DB / model / workflow.
+               FIX ROUND 1 (2026-12-01): every probe was fixed and MOVED (assertions unchanged; RT-D3's fixture adapted,
+               see BUILD "Disputed findings") to scripts/trinnex-memory-v2-redteam.test.ts and
+               scripts/trinnex-memory-v2-redteam-resync.test.ts; scripts/redteam-v2/ no longer exists. Per-row fixes,
+               commits and mutation results: docs/qc-evidence/BUILD-trinnex-memory-v2.md "Fix round 1 (red-team)".
 -->
 
 THIS REPO IS PUBLIC: every name and sentence in the probes is invented.

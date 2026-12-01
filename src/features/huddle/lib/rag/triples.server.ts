@@ -236,12 +236,29 @@ export function workFactsUserContent(text: string, ctx: WorkFactContext): string
   const lines: string[] = [
     `Source: ${ctx.sourceKind === "meeting" ? "meeting transcript" : kind === "transcript" ? "uploaded transcript" : "uploaded document"}`,
   ];
-  if (ctx.speakerLabel) lines.push(`Speaker label: ${ctx.speakerLabel}`);
+  // Fix round 1 (RT-I1): the label is a participant's own display name (attacker-controllable): ONE line, no tag, capped.
+  const label = ctx.speakerLabel ? oneLineLabel(ctx.speakerLabel) : "";
+  if (label) lines.push(`Speaker label: ${label}`);
   lines.push(`Source date: ${ctx.sourceDate ?? "unknown"}`);
-  // A literal passage tag inside the data cannot end the passage early.
-  const safe = text.replace(/<(\/?)passage>/gi, "&lt;$1passage>");
+  // A passage tag inside the data -- any spelling: "</passage >", "</ passage>", "< /PASSAGE>" -- cannot end the passage
+  // early (RT-I1): its "<" is escaped.
+  const safe = text.replace(PASSAGE_TAG_START, "&lt;");
   lines.push("<passage>", safe, "</passage>");
   return lines.join("\n");
+}
+
+/** RT-I1: the "<" that starts any spelling of a passage tag (spaces allowed around "/" and before the name). */
+const PASSAGE_TAG_START = /<(?=\s*\/?\s*passage\b)/gi;
+
+/** Pure (RT-I1): a speaker label as ONE line of plain text: line breaks and control characters become spaces, every
+ *  "<" is escaped, at most 80 characters. */
+export function oneLineLabel(label: string): string {
+  return String(label ?? "")
+    .replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ")
+    .replace(/</g, "&lt;")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80);
 }
 
 /** The request body for one passage. No `tools` field, ever (AC-W51). */
