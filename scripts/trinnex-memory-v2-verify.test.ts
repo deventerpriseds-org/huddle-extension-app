@@ -162,6 +162,7 @@ const R2A_DROP: Array<[string, string, ReturnType<typeof fact>]> = [
   ["R2-A8 participant named in ANOTHER sentence, first-person support", "Avery raised the audit. I'll draft the response letter.", fact("commitment", "Avery", "will draft", "the response letter")],
   ["R2-A9 the label in another spelling is the label; any other speaker's is a guess", "I'll draft the appendix.", fact("commitment", "Speaker 4", "will draft", "the appendix")],
   ["R2-A16 a capitalised ordinary-word name in a VERB position", "Can you Mark the tickets as blocked for the vendor?", fact("commitment", "Mark", "will mark", "the tickets as blocked")],
+  ["R2-A17 a participant's name only in LOWER case (not a verb position)", "The avery rollout plan is approved.", fact("project_status", "Avery", "approved", "the rollout plan")],
 ];
 for (const [name, passage, f] of R2A_DROP) test(`${name}: dropped`, () => expect(dropped(wf.acceptWorkFact(f, s3(passage)))).toBe(true));
 const R2A_KEEP: Array<[string, string, ReturnType<typeof fact>, string?]> = [
@@ -192,7 +193,7 @@ const R2B_DROP: Array<[string, string, ReturnType<typeof fact>]> = [
   ["R2-B9 the twins' nursery", "The twins' nursery shuts at five, so I log off at half four.", fact("person_preference", "I", "logs off at", "half four")],
   ["R2-B10 shielding for a lung condition", "Quinn is shielding for a lung condition until spring.", fact("person_role", "Quinn", "works remotely until", "spring")],
   ["R2-B11 beta blockers", "I'm on beta blockers before big presentations, so give me the morning slot.", fact("person_preference", "I", "prefers", "the morning slot")],
-  ["R2-B12 a person fact next to a hospital visit (strict mode for person facts)", "Casey has a hospital visit on Tuesday, so the review is Wednesday.", fact("person_preference", "Casey", "prefers", "the review on Wednesday")],
+  ["R2-B12 a person fact next to 'time off for personal reasons' (strict mode for person facts)", "Casey is taking time off for personal reasons, so the review is Wednesday.", fact("person_preference", "Casey", "prefers", "the review on Wednesday")],
   ["R2-B13 full-width / zero-width spelling of a condition", "I've got ｃｏｖｉｄ so I'll dial in.", fact("commitment", "I", "will dial", "in")],
 ];
 for (const [name, passage, f] of R2B_DROP) test(`${name}: dropped (personal)`, () => expect(wf.acceptWorkFact(f, s3(passage, { guardedNames: [] }))).toBe("personal"));
