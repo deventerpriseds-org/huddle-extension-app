@@ -33,15 +33,33 @@ const decodeEntities = (s: string): string =>
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
     .replace(/&nbsp;/gi, " ")
-    .replace(/&#(\d+);/g, (_, d) => String.fromCharCode(Number(d)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d) <= 0x10ffff ? Number(d) : 0xfffd))
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16) <= 0x10ffff ? parseInt(h, 16) : 0xfffd))
     .replace(/&amp;/gi, "&");
 
 /** Pure: a usable http(s) URL, or null. Trailing sentence punctuation from a bare URL is trimmed. */
 export function cleanUrl(raw: unknown, bare = false): string | null {
   if (typeof raw !== "string") return null;
   let u = decodeEntities(raw).trim();
-  if (bare) u = u.replace(/[)\].,;:!?'"]+$/, "");
-  if (!/^https?:\/\/[^\s/]+/i.test(u) || u.length > MAX_URL || /\s/.test(u)) return null;
+  if (bare) u = trimBareUrl(u);
+  // Verifier loop 1 (D3): a SharePoint contentUrl can carry raw spaces ("/Shared Documents/Q3 deck.pptx"); keep it,
+  // encoded, instead of dropping the attachment. Only after the scheme+host check, so a space can't forge a host.
+  if (!/^https?:\/\/[^\s/?#]+/i.test(u)) return null;
+  u = u.replace(/\s/g, "%20");
+  if (u.length > MAX_URL) return null;
+  return u;
+}
+
+/** Pure (verifier loop 1, D4): strip sentence punctuation after a bare URL, but keep a closing ")" or "]" that closes
+ *  one opened inside the URL (Wikipedia-style ".../Foo_(bar)"). */
+function trimBareUrl(u: string): string {
+  const count = (c: string) => u.split(c).length - 1;
+  while (u && /[)\].,;:!?'"]$/.test(u)) {
+    const last = u[u.length - 1];
+    if (last === ")" && count("(") >= count(")")) break;
+    if (last === "]" && count("[") >= count("]")) break;
+    u = u.slice(0, -1);
+  }
   return u;
 }
 
@@ -74,6 +92,24 @@ function bodyOf(m: Record<string, unknown>): { html: boolean; content: string } 
 }
 
 const BARE_URL = /\bhttps?:\/\/[^\s<>"']+/gi;
+/** One tag's attribute run: anything but ">" outside quotes (verifier loop 1, A17: `title="a > b"`). */
+const ATTRS = `((?:[^>"']|"[^"]*"|'[^']*')*)`;
+const ANCHOR_OPEN = new RegExp(`<a\\b${ATTRS}>`, "gi");
+const HREF = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
+const ANCHOR_WITH_HREF = new RegExp(`<a\\b(?:[^>"']|"[^"]*"|'[^']*')*?\\bhref\\s*=(?:[^>"']|"[^"]*"|'[^']*')*>[\\s\\S]*?(?:<\\/a\\s*>|(?=<a\\b)|$)`, "gi");
+const TAG = new RegExp(`<\\/?[a-z][a-z0-9-]*${ATTRS}>`, "gi");
+
+/** Pure (verifier loop 1, D5): remove quoted history, innermost <blockquote> first, so a nested quote cannot leave
+ *  the outer quote's links behind. An unclosed <blockquote> hides everything after it (it is all quote). */
+function stripQuoted(html: string): string {
+  let s = html;
+  for (let i = 0; i < 50; i++) {
+    const next = s.replace(/<blockquote\b[^>]*>(?:(?!<blockquote\b)[\s\S])*?<\/blockquote\s*>/gi, " ");
+    if (next === s) break;
+    s = next;
+  }
+  return s.replace(/<blockquote\b[\s\S]*$/i, " ");
+}
 
 /** Pure: the message's attachments and body links, de-duplicated by URL (an attachment wins over the same URL as a
  *  body link), attachments first, then body links in reading order, capped at MAX_LINKS_PER_MESSAGE. */
@@ -98,16 +134,21 @@ export function extractTeamsLinks(m: Record<string, unknown>): TeamsLink[] {
   const { html, content } = bodyOf(m);
   if (content) {
     if (html) {
-      const own = content.replace(/<blockquote\b[\s\S]*?<\/blockquote>/gi, " ");
-      const anchor = /<a\b[^>]*?\bhref\s*=\s*("([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a>/gi;
-      for (const mm of own.matchAll(anchor)) {
-        const url = cleanUrl(mm[2] ?? mm[3]);
+      const own = stripQuoted(content);
+      // Verifier loop 1 (D6): attributes may hold ">" inside quotes, href may be unquoted, and an <a> may be unclosed.
+      for (const mm of own.matchAll(ANCHOR_OPEN)) {
+        const href = HREF.exec(mm[1]);
+        if (!href) continue; // an <a> with no href: its text is read by the visible-text pass below
+        const url = cleanUrl(href[1] ?? href[2] ?? href[3]);
         if (!url) continue;
-        const text = cleanName(mm[4]);
+        const after = own.slice((mm.index ?? 0) + mm[0].length);
+        const end = after.search(/<\/a\s*>|<a\b/i);
+        const text = cleanName(end < 0 ? after : after.slice(0, end));
         add({ url, kind: looksLikeFile(url) ? "file" : "link", name: text && text !== url ? text : null });
       }
-      // Bare URLs in the visible text that were not wrapped in an <a> (tags removed so attribute values never match).
-      const visible = decodeEntities(own.replace(/<a\b[\s\S]*?<\/a>/gi, " ").replace(/<[^>]*>/g, " "));
+      // Bare URLs in the visible text, with every href-carrying anchor removed (its text was handled above) and all
+      // other tags removed, so attribute values never match.
+      const visible = decodeEntities(own.replace(ANCHOR_WITH_HREF, " ").replace(TAG, " "));
       for (const mm of visible.matchAll(BARE_URL)) {
         const url = cleanUrl(mm[0], true);
         if (url) add({ url, kind: looksLikeFile(url) ? "file" : "link", name: null });

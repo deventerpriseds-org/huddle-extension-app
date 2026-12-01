@@ -28,6 +28,7 @@ import {
 } from "./library-core";
 import { speakerKey } from "./names";
 import type { TeamsMessage } from "../correspondence/source-item";
+import { cleanUrl } from "../external-feeds/teams-links";
 
 export const LIBRARY_CONTAINER = "trinnex-library";
 
@@ -732,6 +733,8 @@ export async function firefliesWaiting(
 /** One Teams link/attachment as the Library shows it. */
 export interface TeamsLinkRow {
   url: string;
+  /** The Teams chat id (verifier loop 1, E5): chat affinity groups by chat, not by display name. */
+  chatId?: string | null;
   kind: "file" | "link";
   name: string | null;
   chatName: string | null;
@@ -765,7 +768,8 @@ export function teamsLinkRows(owner: string, messages: readonly TeamsMessage[]):
         m.chatName ?? null,
         m.senderName || null,
         m.fromOwner,
-        m.webUrl ?? null,
+        // Verifier loop 1 (D8): only an http(s) message link is stored -- the same rule as every other URL here.
+        cleanUrl(m.webUrl ?? null),
         m.at,
       ]);
     }
@@ -808,14 +812,24 @@ export async function saveTeamsLinks(
   return n;
 }
 
-/** Pure: one row per URL (the newest message that shared it), newest first, capped. */
+/** Pure: one row per URL (the newest message that shared it), newest first, capped. The owner's Move-to belongs to
+ *  the URL, not to one message: the newest NON-NULL override among the URL's rows is kept, so re-sharing the link in a
+ *  later message (a new row with no override) never loses the owner's choice (verifier loop 1, D4). */
 export function dedupeTeamsLinks(rows: readonly TeamsLinkRow[], limit = 2000): TeamsLinkRow[] {
   const byUrl = new Map<string, TeamsLinkRow>();
+  const override = new Map<string, { at: string; v: string }>();
   for (const r of rows) {
     const prev = byUrl.get(r.url);
     if (!prev || r.sentAt > prev.sentAt) byUrl.set(r.url, r);
+    if (r.override) {
+      const o = override.get(r.url);
+      if (!o || r.sentAt > o.at) override.set(r.url, { at: r.sentAt, v: r.override });
+    }
   }
-  return [...byUrl.values()].sort((a, b) => b.sentAt.localeCompare(a.sentAt)).slice(0, limit);
+  return [...byUrl.values()]
+    .map((r) => ({ ...r, override: override.get(r.url)?.v ?? null }))
+    .sort((a, b) => b.sentAt.localeCompare(a.sentAt))
+    .slice(0, limit);
 }
 
 /** The Library's "From Teams" list for the caller's FULL linked-address set (the ingest stores under the feed's first
@@ -825,7 +839,7 @@ export async function listTeamsLinks(owners: string[], limit = 2000): Promise<Te
   if (!set.length) return [];
   await ensureBootstrapped();
   const r = await getPool().query(
-    `SELECT url, kind, name, chat_name, sender_name, from_owner, message_url, sent_at, category_override
+    `SELECT url, kind, name, chat_id, chat_name, sender_name, from_owner, message_url, sent_at, category_override
        FROM trinnex.teams_links WHERE lower(owner_email) = ANY($1::text[])
       ORDER BY sent_at DESC LIMIT 5000`,
     [set],
@@ -835,6 +849,7 @@ export async function listTeamsLinks(owners: string[], limit = 2000): Promise<Te
       url: String(x.url),
       kind: x.kind === "file" ? ("file" as const) : ("link" as const),
       name: (x.name as string | null) ?? null,
+      chatId: (x.chat_id as string | null) ?? null,
       chatName: (x.chat_name as string | null) ?? null,
       senderName: (x.sender_name as string | null) ?? null,
       fromOwner: typeof x.from_owner === "boolean" ? x.from_owner : null,

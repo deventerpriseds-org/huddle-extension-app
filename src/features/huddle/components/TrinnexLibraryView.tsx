@@ -510,19 +510,20 @@ function TeamsLinksSection({ rows, query, categories, onMove }: {
                     onChange={(e) => {
                       const v = e.target.value;
                       if (!v) return;
-                      if (v === "__auto") return void onMove(r.url, null);
-                      if (v === "__new") {
+                      // Option values are namespaced (verifier loop 1, D11): a category named "__new" is still a category.
+                      if (v === "act:auto") return void onMove(r.url, null);
+                      if (v === "act:new") {
                         const name = window.prompt("New category name")?.trim();
                         if (name) void onMove(r.url, name);
                         return;
                       }
-                      void onMove(r.url, v);
+                      if (v.startsWith("cat:")) void onMove(r.url, v.slice(4));
                     }}
                     className="h-8 max-w-[7.5rem] rounded-md border border-input bg-card px-1.5 text-xs text-muted-foreground">
                     <option value="">Move to…</option>
-                    {moveTargets.map((c) => <option key={c} value={c}>{c}</option>)}
-                    <option value="__new">New category…</option>
-                    {r.binnedBy === "owner" && <option value="__auto">Automatic</option>}
+                    {moveTargets.map((c) => <option key={c} value={`cat:${c}`}>{c}</option>)}
+                    <option value="act:new">New category…</option>
+                    {r.binnedBy === "owner" && <option value="act:auto">Automatic</option>}
                   </select>
                   {r.messageUrl && (
                     <a href={r.messageUrl} target="_blank" rel="noopener noreferrer" aria-label={`Open the Teams message for ${label}`}

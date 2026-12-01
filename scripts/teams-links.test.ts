@@ -83,7 +83,8 @@ describe("extractTeamsLinks", () => {
     expect(
       extractTeamsLinks(html('<a href="mailto:a@b.example">mail</a><img src="../hostedContents/abc/$value"><emoji alt="x"></emoji><at id="0">Pat</at>')),
     ).toEqual([]);
-    expect(cleanUrl("https://ok.example/a b")).toBeNull();
+    // Verifier loop 1 (D3): a raw space is encoded, not a reason to drop the URL (SharePoint paths carry them).
+    expect(cleanUrl("https://ok.example/a b")).toBe("https://ok.example/a%20b");
     expect(cleanUrl(`https://ok.example/${"a".repeat(3000)}`)).toBeNull();
   });
 
@@ -249,5 +250,64 @@ describe("router-like grouper (binTeamsLinks)", () => {
     expect(matchCategoryWords("misc.docx", ["Vendors"])).toBeNull();
     expect(suggest("Q3 Vendor renewals.docx", ["Vendors", "Finance"])).toBe("Vendors");
     expect(suggest("misc.docx", ["Vendors"])).toBe("General");
+  });
+});
+
+// --- Verifier loop 1 fixes (docs: branch claude_verify-teams-links-1, VERIFY-teams-links-1.md) -----------------------
+describe("verifier loop 1 regressions", () => {
+  const u = (m: Record<string, unknown>) => extractTeamsLinks(m).map((l) => l.url);
+  const h = (c: string) => ({ body: { contentType: "html", content: c } });
+
+  test("V1 hex entity, unquoted href, '>' inside an attribute, unclosed <a> are all found", () => {
+    expect(u(h('<a href="https&#x3a;//x.example/hex">t</a>'))).toEqual(["https://x.example/hex"]);
+    expect(u(h("<a href=https://x.example/unquoted>U</a>"))).toEqual(["https://x.example/unquoted"]);
+    expect(u(h('<a title="a > b" href="https://x.example/gt">t</a>'))).toEqual(["https://x.example/gt"]);
+    expect(u(h('<p><a href="https://x.example/unclosed">text'))).toEqual(["https://x.example/unclosed"]);
+    expect(u(h("<a href=javascript:alert(1)>x</a>"))).toEqual([]);
+  });
+
+  test("V2 a bare URL inside an <a> with NO href is still listed", () => {
+    expect(u(h('<a name="a1">see https://x.example/in</a>'))).toEqual(["https://x.example/in"]);
+  });
+
+  test("V3 nested quoted history leaks no link from any level; an unclosed quote hides the rest", () => {
+    expect(u(h("<blockquote>o <blockquote>i https://q.example/in</blockquote> https://q.example/out</blockquote><p>own https://own.example/x</p>"))).toEqual(["https://own.example/x"]);
+    expect(u(h("<p>own https://own.example/y</p><blockquote>never closed https://q.example/z"))).toEqual(["https://own.example/y"]);
+  });
+
+  test("V4 a bare URL keeps a paren it opened; sentence punctuation and wrapping parens still go", () => {
+    expect(u({ body: "see https://en.wikipedia.org/wiki/Foo_(bar) and (https://x.example/two)." })).toEqual([
+      "https://en.wikipedia.org/wiki/Foo_(bar)",
+      "https://x.example/two",
+    ]);
+  });
+
+  test("V5 an attachment URL with raw spaces is kept, encoded; a space can never fake the host", () => {
+    expect(u({ attachments: [{ contentType: "reference", contentUrl: "https://c.example/Shared Documents/Q3 deck.pptx", name: "Q3" }] })).toEqual([
+      "https://c.example/Shared%20Documents/Q3%20deck.pptx",
+    ]);
+    expect(cleanUrl("https:// evil.example/x")).toBeNull();
+  });
+
+  test("V6 the owner's Move-to survives the same URL being shared again in a newer message", () => {
+    const row = (sentAt: string, override: string | null): TeamsLinkRow => ({ url: "https://x.example/deck", kind: "file", name: "deck", chatName: "C", senderName: null, fromOwner: null, messageUrl: null, sentAt, override });
+    const [r] = dedupeTeamsLinks([row("2026-11-30T10:00:00Z", null), row("2026-11-01T10:00:00Z", "Board")]);
+    expect([r.sentAt, r.override]).toEqual(["2026-11-30T10:00:00Z", "Board"]);
+    expect(binTeamsLinks([r], ["Board"])[0].binnedBy).toBe("owner");
+    expect(dedupeTeamsLinks([row("2026-11-30T10:00:00Z", null)])[0].override).toBeNull();
+  });
+
+  test("V7 only an http(s) message link is stored (a javascript: webUrl becomes null)", () => {
+    const rows = teamsLinkRows("o@x.example", [M({ webUrl: "javascript:alert(document.domain)", links: [{ url: "https://ok.example/", kind: "link", name: null }] })]);
+    expect(rows[0][9]).toBeNull();
+    expect(teamsLinkRows("o@x.example", [M({ links: [{ url: "https://ok.example/", kind: "link", name: null }] })])[0][9]).toBe("https://teams.example/m1");
+  });
+
+  test("V8 chat affinity is per chat ID: two different chats both named 'Meeting' don't share a bin", () => {
+    const L2 = (url: string, chatId: string) => ({ url, name: null, chatName: "Meeting", chatId });
+    const got = binTeamsLinks([L2("https://s.example/sites/Legal/a", "19:one"), L2("https://s.example/sites/Legal/b", "19:one"), L2("https://w.example/zz", "19:two")], ["Legal"]);
+    expect(got.map((r) => r.binnedBy)).toEqual(["words", "words", "general"]);
+    const same = binTeamsLinks([L2("https://s.example/sites/Legal/a", "19:one"), L2("https://s.example/sites/Legal/b", "19:one"), L2("https://w.example/zz", "19:one")], ["Legal"]);
+    expect(same[2].binnedBy).toBe("chat");
   });
 });
