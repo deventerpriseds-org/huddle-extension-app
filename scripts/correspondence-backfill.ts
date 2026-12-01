@@ -138,7 +138,7 @@ const store = async (source: Exclude<Src, "transcript">, items: SourceItem[]) =>
 };
 
 if (teamsLinksOnly) {
-  const urls = new Set<string>();
+  const urls = new Map<string, "file" | "link">();
   let vers = 0;
   let saved = 0;
   if (cfg.teams.enabled) {
@@ -151,12 +151,12 @@ if (teamsLinksOnly) {
       }
       const withLinks = parsed.messages.filter((m) => m.links?.length);
       const n = withLinks.reduce((a, m) => a + (m.links?.length ?? 0), 0);
-      for (const m of withLinks) for (const l of m.links ?? []) urls.add(l.url);
+      for (const m of withLinks) for (const l of m.links ?? []) urls.set(l.url, l.kind);
       console.log(`teams version ${v.at}: messages ${parsed.messages.length} | with links ${withLinks.length} | links ${n}`);
       if (apply && withLinks.length) saved += await saveTeamsLinks(owner, withLinks);
     }
   }
-  console.log(`teams-links ${apply ? "APPLIED" : "DRY RUN"} since ${since}: versions ${vers}, distinct urls ${urls.size}, rows written ${saved}`);
+  console.log(`teams-links ${apply ? "APPLIED" : "DRY RUN"} since ${since}: versions ${vers}, distinct urls ${urls.size} (files ${[...urls.values()].filter((k) => k === "file").length}), rows written ${saved}`);
   process.exit(0);
 }
 
