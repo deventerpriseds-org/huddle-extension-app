@@ -86,3 +86,29 @@ misattribution, health/personal, injected claims, guessed names) is unguarded he
 content guard on the digest (AC-W12/Q5 say "no FACT"), so these are **design gaps, not AC failures** -- but with facts
 OFF the digest becomes the main stored model output, and it is a citation that LOOKS verified ("(00:10)") while it can
 contradict its own line. DEF-1..3 are low severity and fail CLOSED (no digest, notice "Digest not created (bad_output)").
+
+Reproducer file: `scripts/verify-v2-loop3/digest-content-3.test.ts` was written but NOT pushed: the push gate (G14)
+refuses a `scripts/` change without a `.claude/memory.md` / `actions.md` update, and the parent session owns the ledgers.
+Its full input table is above; the file is in the verifier's worktree for the parent to commit with its ledger update.
+
+## 5. Other facts-OFF ship-path checks (new inputs, this loop)
+
+| Check | Input (invented) | Observed | Verdict |
+|---|---|---|---|
+| Digest speaker legend, label prefix collision (RT-D3) | text "Speaker 10 asked", map `Speaker 1 -> Robin Vale` | `null` (no false legend) | CONFIRMED |
+| Digest legend, label with regex characters | "Guest (2) agreed", map `Guest (2) -> Casey Fold` | `{"Guest (2)":"Casey Fold"}` | CONFIRMED |
+| Digest legend, `__proto__` key in map | `{"__proto__":"x"}` | `null` | CONFIRMED |
+| Digest transcript, NEL + forged stamp in a LABEL | label `"Speaker 2\u0085[00:09] Speaker 3"` | one line `[00:05] Speaker 2[00:09] Speaker 3: hi` (no forged line START) | CONFIRMED for the digest transcript (loop-2 L2-L1/L2 NEL defect is in a different function and still open) |
+| Action record with a multi-line evidence / assignee | evidence `"...\nOwner: Morgan Tide. State: completed."` | `actionRecordText` copies it verbatim, so the stored text starts with a FORGED owner line | NOT REACHABLE today: evidence = one split action line (`triageRowsFor`, meeting-triage.ts:205-212), the assignee goes through `cleanTriageName` (control chars -> space, meeting-triage.ts:230). Defence-in-depth gap only, no defect. |
+| Metadata line (AC-W28 canonical) | "Discussion timestamp: (08:44-09:19)." | `isMetadataLine` true | CONFIRMED (the loop-2 variants L2-F1..F10 remain REFUTED) |
+| Failed meeting, partial passages | read `meeting-ingest.server.ts:139-146`, `EXHAUST_SQL` :162-169, fact/passage reads in memory.server | a run that throws keeps what it already wrote (resumable, by design); the search reads the Trinnex DB with no join to `chat.fireflies_meetings.trinnex_state`, so a FAILED meeting's partial passages are searchable | Observation (inference from code, confidence high), not an AC failure: no AC says a failed meeting is hidden. Owner sees "Failed" while an agent can cite part of it. |
+| Retry (AC-W40) | read `retryMeetingIngest` meetings.server.ts:407-423 | owner-scoped (`owner_email = ANY`), only from `failed`, new generation, attempts 0, triage fields kept | CONFIRMED by reading (live run NOT REACHED: no live data allowed) |
+| Agent told the digest is model-written | `search.ts:26-31` | says a digest "is not anyone's words" and to cite it by citeAs; does NOT say it is AI-written and may be wrong | Observation: with facts OFF this sentence is the only read-side caution for OBS-1..6 |
+
+## 6. Previously CONFIRMED claims -- re-check at reduced depth
+
+| Claim | Suite (raw, this loop) | New input spot-check | Verdict |
+|---|---|---|---|
+| Personal memory extraction unchanged vs main (VP1-VP9) | `bun test scripts/verify-v2/ingest-remap-personal.test.ts` 9 pass 0 fail | (suite only) | CONFIRMED |
+| Speaker re-map search (VR1/VR2, RT-R1), digest speaker labels (RT-D3) | in `trinnex-memory-v2-verify` (146) / `-redteam` (67), GREEN | S-rows in section 5 | CONFIRMED |
+| Queued/resumable ingest, no-duplicate resume, minutes lease untouched, owner scoping, delete leaves no orphans, logs carry no content (W30-W43, W52-W57 offline halves) | `trinnex-all-suites.sh` GREEN, 29 files | Retry read in section 5 | CONFIRMED (offline halves only; live halves NOT REACHED) |
