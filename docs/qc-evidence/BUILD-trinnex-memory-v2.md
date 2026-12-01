@@ -48,4 +48,21 @@ Personal-path note (not a request-body change): `extractTriples` used to THROW i
 
 ### Mutation proofs (chunk 1)
 
-(recorded below after the commit, `mutate.sh` needs a clean file)
+Command shape: `mutate.sh <file> <anchor-file> <replacement-file> "bun test scripts/trinnex-memory-v2.test.ts" "<test name>"`.
+Anchors and replacements were files (not shell arguments).
+
+| # | Guard (file) | Mutation | Must-fail test | Outcome |
+|---|---|---|---|---|
+| m1 | personal SYSTEM (triples.server.ts) | one character `.` -> `!` | W1 personal extractor request bodies are byte-identical | FIRED (control EQUIVALENT) |
+| m2 | category check (work-facts.ts) | unknown category coerced to `decision` | W6 a fact with an unknown or missing category is dropped | FIRED (control EQUIVALENT) |
+| m3 | support check (work-facts.ts) | line deleted | W10 a fact whose object the passage does not support is dropped | FIRED (control EQUIVALENT) |
+| m4 | personal-detail backstop (work-facts.ts) | line deleted | W12 personal health and family details are never stored | FIRED (control EQUIVALENT) |
+| m5 | first-person -> label (work-facts.ts) | rewrite deleted | W14 a first-person fact is stored against the label | FIRED (control EQUIVALENT) |
+| m6 | guessed-name drop (work-facts.ts) | return deleted | W14 a first-person fact is stored against the label | FIRED (control EQUIVALENT) |
+| m7 | relative deadline keeps source date (work-facts.ts) | append deleted | W8 a relative deadline keeps the MEETING date | FIRED (control EQUIVALENT) |
+| m8 | label passed to extractor (memory.server.ts) | `speakerLabel: null` | W13 the extractor receives the passage's ORIGINAL speaker label | FIRED (control EQUIVALENT) |
+| m9 | passage tag escape (triples.server.ts) | escape removed | W51 the passage is delimited as data | FIRED (control EQUIVALENT) |
+| m10 | per-label turns (library-core.ts) | `sameLabel` removed | W57 an uploaded VTT keeps the ORIGINAL label | first run INERT (the fixture never put two labels for one person next to each other); test fixed in commit "W57 test puts two labels ... adjacent"; re-run FIRED (control EQUIVALENT) |
+| m11 | REAL deps use the work extractor (memory.server.ts) | import swapped to the personal `extractTriplesDetailed` | W4 a Trinnex ingest sends the WORK prompt | FIRED (control EQUIVALENT) |
+
+(An earlier attempt passed `"FAIL <name>"` as the must-fail pattern and got UNDETERMINED for every row; mutate.sh wants the bare test name. Nothing was banked from that attempt.)
