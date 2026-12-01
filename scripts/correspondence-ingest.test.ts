@@ -1011,6 +1011,11 @@ console.log("H. STORED CONTENT (owner decision 2026-11-16): email / teams / sent
     typeof failed.sources.teams?.linksStatus === "string" && failed.sources.teams!.linksStatus!.startsWith("error:"),
   ], ["ok", true, true]);
 
+  files.teamsEtag = '"{t},links-hang"';
+  const twH = makeTwin();
+  const hung = await runIngestPass(onCfg(), { ...deps(twH), saveTeamsLinksTimeoutMs: 50, saveTeamsLinks: () => new Promise<number>(() => {}) });
+  t("TL-P5 a link save that never settles times out: the Teams ingest still finishes ok", [hung.sources.teams?.status, hung.sources.teams?.linksStatus], ["ok", "error:timeout"]);
+
   files.teamsEtag = '"{t},links3"';
   const twN = makeTwin();
   const none = await runIngestPass(onCfg(), deps(twN));

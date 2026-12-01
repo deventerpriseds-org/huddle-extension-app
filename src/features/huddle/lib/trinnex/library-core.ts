@@ -467,7 +467,7 @@ export function teamsBinSignal(row: { url: string; name: string | null; chatName
  * owner override > a roster category's words in the signal > a topic hint (may open a NEW bin) > the bin most of the
  * SAME chat's other items landed in (chat affinity, the router's "context") > General.
  */
-export function binTeamsLinks<T extends { url: string; name: string | null; chatName: string | null; override?: string | null }>(
+export function binTeamsLinks<T extends { url: string; name: string | null; chatName: string | null; chatId?: string | null; override?: string | null }>(
   rows: readonly T[],
   categories: readonly string[],
 ): (T & { category: string; binnedBy: BinSource })[] {
@@ -484,15 +484,19 @@ export function binTeamsLinks<T extends { url: string; name: string | null; chat
   });
   // Chat affinity: within one chat, the most common non-General bin (ties -> the first seen).
   const byChat = new Map<string, Map<string, number>>();
+  // Keyed by the chat ID when known (verifier loop 1, E5: two chats both named "Meeting" are different chats).
+  const chatKey = (r: { chatId?: string | null; chatName: string | null }) => (r.chatId ? `id:${r.chatId}` : r.chatName ? `name:${r.chatName}` : "");
   for (const r of first) {
-    if (!r.chatName || r.binnedBy === "general") continue;
-    const m = byChat.get(r.chatName) ?? new Map<string, number>();
+    const k = chatKey(r);
+    if (!k || r.binnedBy === "general") continue;
+    const m = byChat.get(k) ?? new Map<string, number>();
     m.set(r.category, (m.get(r.category) ?? 0) + 1);
-    byChat.set(r.chatName, m);
+    byChat.set(k, m);
   }
   return first.map((r) => {
-    if (r.binnedBy !== "general" || !r.chatName) return r;
-    const m = byChat.get(r.chatName);
+    const k = chatKey(r);
+    if (r.binnedBy !== "general" || !k) return r;
+    const m = byChat.get(k);
     if (!m) return r;
     let best: string | null = null;
     let n = 0;

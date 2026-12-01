@@ -83,7 +83,8 @@ describe("extractTeamsLinks", () => {
     expect(
       extractTeamsLinks(html('<a href="mailto:a@b.example">mail</a><img src="../hostedContents/abc/$value"><emoji alt="x"></emoji><at id="0">Pat</at>')),
     ).toEqual([]);
-    expect(cleanUrl("https://ok.example/a b")).toBeNull();
+    // Verifier loop 1 (D3): a raw space is encoded, not a reason to drop the URL (SharePoint paths carry them).
+    expect(cleanUrl("https://ok.example/a b")).toBe("https://ok.example/a%20b");
     expect(cleanUrl(`https://ok.example/${"a".repeat(3000)}`)).toBeNull();
   });
 
@@ -249,5 +250,147 @@ describe("router-like grouper (binTeamsLinks)", () => {
     expect(matchCategoryWords("misc.docx", ["Vendors"])).toBeNull();
     expect(suggest("Q3 Vendor renewals.docx", ["Vendors", "Finance"])).toBe("Vendors");
     expect(suggest("misc.docx", ["Vendors"])).toBe("General");
+  });
+});
+
+// --- Verifier loop 1 fixes (docs: branch claude_verify-teams-links-1, VERIFY-teams-links-1.md) -----------------------
+describe("verifier loop 1 regressions", () => {
+  const u = (m: Record<string, unknown>) => extractTeamsLinks(m).map((l) => l.url);
+  const h = (c: string) => ({ body: { contentType: "html", content: c } });
+
+  test("V1 hex entity, unquoted href, '>' inside an attribute, unclosed <a> are all found", () => {
+    expect(u(h('<a href="https&#x3a;//x.example/hex">t</a>'))).toEqual(["https://x.example/hex"]);
+    expect(u(h("<a href=https://x.example/unquoted>U</a>"))).toEqual(["https://x.example/unquoted"]);
+    expect(u(h('<a title="a > b" href="https://x.example/gt">t</a>'))).toEqual(["https://x.example/gt"]);
+    expect(u(h('<p><a href="https://x.example/unclosed">text'))).toEqual(["https://x.example/unclosed"]);
+    expect(u(h("<a href=javascript:alert(1)>x</a>"))).toEqual([]);
+  });
+
+  test("V2 a bare URL inside an <a> with NO href is still listed", () => {
+    expect(u(h('<a name="a1">see https://x.example/in</a>'))).toEqual(["https://x.example/in"]);
+  });
+
+  test("V3 nested quoted history leaks no link from any level; an unclosed quote hides the rest", () => {
+    expect(u(h("<blockquote>o <blockquote>i https://q.example/in</blockquote> https://q.example/out</blockquote><p>own https://own.example/x</p>"))).toEqual(["https://own.example/x"]);
+    expect(u(h("<p>own https://own.example/y</p><blockquote>never closed https://q.example/z"))).toEqual(["https://own.example/y"]);
+  });
+
+  test("V4 a bare URL keeps a paren it opened; sentence punctuation and wrapping parens still go", () => {
+    expect(u({ body: "see https://en.wikipedia.org/wiki/Foo_(bar) and (https://x.example/two)." })).toEqual([
+      "https://en.wikipedia.org/wiki/Foo_(bar)",
+      "https://x.example/two",
+    ]);
+  });
+
+  test("V5 an attachment URL with raw spaces is kept, encoded; a space can never fake the host", () => {
+    expect(u({ attachments: [{ contentType: "reference", contentUrl: "https://c.example/Shared Documents/Q3 deck.pptx", name: "Q3" }] })).toEqual([
+      "https://c.example/Shared%20Documents/Q3%20deck.pptx",
+    ]);
+    expect(cleanUrl("https:// evil.example/x")).toBeNull();
+  });
+
+  test("V6 the owner's Move-to survives the same URL being shared again in a newer message", () => {
+    const row = (sentAt: string, override: string | null): TeamsLinkRow => ({ url: "https://x.example/deck", kind: "file", name: "deck", chatName: "C", senderName: null, fromOwner: null, messageUrl: null, sentAt, override });
+    const [r] = dedupeTeamsLinks([row("2026-11-30T10:00:00Z", null), row("2026-11-01T10:00:00Z", "Board")]);
+    expect([r.sentAt, r.override]).toEqual(["2026-11-30T10:00:00Z", "Board"]);
+    expect(binTeamsLinks([r], ["Board"])[0].binnedBy).toBe("owner");
+    expect(dedupeTeamsLinks([row("2026-11-30T10:00:00Z", null)])[0].override).toBeNull();
+  });
+
+  test("V7 only an http(s) message link is stored (a javascript: webUrl becomes null)", () => {
+    const rows = teamsLinkRows("o@x.example", [M({ webUrl: "javascript:alert(document.domain)", links: [{ url: "https://ok.example/", kind: "link", name: null }] })]);
+    expect(rows[0][9]).toBeNull();
+    expect(teamsLinkRows("o@x.example", [M({ links: [{ url: "https://ok.example/", kind: "link", name: null }] })])[0][9]).toBe("https://teams.example/m1");
+  });
+
+  test("V8 chat affinity is per chat ID: two different chats both named 'Meeting' don't share a bin", () => {
+    const L2 = (url: string, chatId: string) => ({ url, name: null, chatName: "Meeting", chatId });
+    const got = binTeamsLinks([L2("https://s.example/sites/Legal/a", "19:one"), L2("https://s.example/sites/Legal/b", "19:one"), L2("https://w.example/zz", "19:two")], ["Legal"]);
+    expect(got.map((r) => r.binnedBy)).toEqual(["words", "words", "general"]);
+    const same = binTeamsLinks([L2("https://s.example/sites/Legal/a", "19:one"), L2("https://s.example/sites/Legal/b", "19:one"), L2("https://w.example/zz", "19:one")], ["Legal"]);
+    expect(same[2].binnedBy).toBe("chat");
+  });
+});
+
+// --- Verifier loop 2 regressions (VERIFY-teams-links-2.md, branch claude_verify-teams-links-2) -----------------------
+describe("verifier loop 2 regressions", () => {
+  const u = (m: Record<string, unknown>) => extractTeamsLinks(m).map((l) => l.url);
+  const h = (c: string) => ({ body: { contentType: "html", content: c } });
+  const ms = (f: () => unknown) => {
+    const s = performance.now();
+    f();
+    return performance.now() - s;
+  };
+
+  test("W1 (R1) a bare URL followed by 200 KB of ')' or ']' is linear, not quadratic", () => {
+    expect(ms(() => extractTeamsLinks({ body: `https://x.example/a${")".repeat(200_000)}` }))).toBeLessThan(500);
+    expect(ms(() => extractTeamsLinks(h(`https://x.example/a${"]".repeat(200_000)}`)))).toBeLessThan(500);
+  });
+
+  test("W2 (R2) a 200 KB flood of unclosed-quote tags stays bounded", () => {
+    expect(ms(() => extractTeamsLinks(h('<a title="'.repeat(20_000))))).toBeLessThan(4000);
+  });
+
+  test("W3 (R3) href is the attribute NAMED href -- never text inside another attribute, never data-href", () => {
+    expect(u(h('<a title="see href=https://evil.example/" href="https://good.example/">good</a>'))).toEqual(["https://good.example/"]);
+    expect(u(h('<a data-href="https://evil.example/" href="https://good.example/">g</a>'))).toEqual(["https://good.example/"]);
+    expect(u(h('<a data-href="https://evil.example/">g</a>'))).toEqual([]);
+  });
+
+  test("W4 (R4) an unclosed or self-closing <a href> does not swallow the URL after it", () => {
+    expect(u(h('<p><a href="https://x.example/one">one</p><p>then https://x.example/two</p>'))).toEqual(["https://x.example/one", "https://x.example/two"]);
+    expect(u(h('<a href="https://x.example/one"/> and https://x.example/two'))).toEqual(["https://x.example/one", "https://x.example/two"]);
+  });
+
+  test("W5 (R5) a URL inside an HTML comment is not listed", () => {
+    expect(u(h("<!-- https://hidden.example/pixel --><p>https://own.example/v</p>"))).toEqual(["https://own.example/v"]);
+  });
+
+  test("W6 (R6) a URL that decodes to a control character (NUL) is dropped, never stored", () => {
+    expect(u(h('<a href="https://x.example/a&#x0;b">t</a>'))).toEqual([]);
+    expect(cleanUrl("https://x.example/a\u0000b")).toBeNull();
+  });
+
+  test("W7 (R7) whitespace inside the host drops the URL; whitespace in the path is encoded", () => {
+    expect(cleanUrl("https://good.example evil.example/")).toBeNull();
+    expect(cleanUrl("https://exa\nmple.com/x")).toBeNull();
+    expect(cleanUrl("https://ok.example/a b\tc")).toBe("https://ok.example/a%20b%09c");
+  });
+
+  test("W8 (R8) 60 nested quotes hide every quoted link but not the sender's own", () => {
+    const body = `${"<blockquote>".repeat(60)}https://q.example/deep${"</blockquote>".repeat(60)}<p>https://own.example/z</p>`;
+    expect(u(h(body))).toEqual(["https://own.example/z"]);
+  });
+});
+
+// --- Verifier loop 3 regressions (VERIFY-teams-links-3.md, branch claude_verify-teams-links-3) -----------------------
+describe("verifier loop 3 regressions", () => {
+  const h = (c: string) => ({ body: { contentType: "html", content: c } });
+  const u = (m: Record<string, unknown>) => extractTeamsLinks(m).map((l) => l.url);
+  const ms = (f: () => unknown) => {
+    const s = performance.now();
+    f();
+    return performance.now() - s;
+  };
+
+  test("X1 (F1) a quote inside an UNQUOTED attribute value cannot smuggle a second href", () => {
+    expect(u(h('<a title=x"href=https://evil.example/" href="https://good.example/">good</a>'))).toEqual(["https://good.example/"]);
+    expect(u(h("<a title=x'href=https://evil.example/' href='https://good.example/'>good</a>"))).toEqual(["https://good.example/"]);
+    expect(u(h('<a "href=https://evil.example/" href="https://good.example/">g</a>'))).toEqual(["https://good.example/"]);
+  });
+
+  test("X2 (F2) a '<' + 20 KB of letters and 20 KB of '<blockquote ' with no '>' stay fast", () => {
+    expect(ms(() => extractTeamsLinks(h(`<${"a".repeat(20_000)}`)))).toBeLessThan(300);
+    expect(ms(() => extractTeamsLinks(h("<blockquote ".repeat(1_700))))).toBeLessThan(300);
+  });
+
+  test("X3 (F3) a NUL in a link name or attachment name is removed", () => {
+    expect(extractTeamsLinks(h('<a href="https://ok.example/">a&#0;b</a>'))[0].name).toBe("ab");
+    expect(extractTeamsLinks({ attachments: [{ contentType: "reference", contentUrl: "https://ok.example/f.pdf", name: "a\u0000b" }] })[0].name).toBe("ab");
+  });
+
+  test("X4 (F4) a trailing '/' (unquoted URL or '/>') does not lose the anchor's name", () => {
+    expect(extractTeamsLinks(h("<a href=https://x.example/>Click here</a>"))).toEqual([{ url: "https://x.example/", kind: "link", name: "Click here" }]);
+    expect(extractTeamsLinks(h('<a href="https://x.example/y"/>text</a>'))[0].name).toBe("text");
   });
 });
