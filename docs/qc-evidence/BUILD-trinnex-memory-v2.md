@@ -328,3 +328,32 @@ Results: redteam suite 49 pass; ALL TRINNEX SUITES GREEN; tsc clean.
 | m66 | per-label passage search limited to its own sources | all selected sources | RT-R1c | INERT, behaviourally equivalent there (the selection already narrowed to one meeting). RT-R1e added (same person, different labels in two meetings) |
 | m66b | same | same | RT-R1e | FIRED (control EQUIVALENT) |
 
+### Chunk 3 — action-item copy: RT-Q1, RT-Q3, RT-N1, commit 59326685
+
+| RT | Fix | Where | Test now passing |
+|---|---|---|---|
+| RT-Q1 | A run whose action copy FAILED finishes with fingerprint `null`; the live `finish` stores the given value (`trinnex_actions_hash = $5`, no `COALESCE`), so a null clears an older hash that may equal the queue's, and the heartbeat re-sync retries | `meeting-ingest.server.ts` `runMeetingIngest`, live `finish` | RT-Q1 (moved verbatim), RT-Q1b (SQL pin + a successful copy still stores its hash) |
+| RT-Q3 | The re-sync compares EVERY ingested meeting whose lease is free (the `LIMIT 100` recency window is gone; nothing in the proposals lane bumps `updated_at`). The queue is read ONCE per owner (`readQueue`) and each meeting's records/fingerprint computed from it (`actionsFrom`), instead of one queue read per meeting; still at most `max` (20) re-copies per tick | `syncChangedMeetingActions` | RT-Q3 (moved, own file `scripts/trinnex-memory-v2-redteam-resync.test.ts` because it mocks memory.server) |
+| RT-N1 | `listMeetingQueue`'s `LIMIT 2000` is now the named `MEETING_QUEUE_LIMIT` (proposals/meeting-triage.ts; the SQL text is identical). A read that returned that many rows is INCOMPLETE: the copy is given the proposal ids the read saw for the meeting (`knownProposalIds`), and deletes a stale record only when its `proposal_id` is among them (a seen item's owner/state change or dismissal still applies). Unseen records are kept and counted (`kept_unseen=` in the log line). A complete read still makes memory exactly the queue | `readQueue` / `actionsFrom`; `syncTrinnexActionItems` opts; ingest input `actionKnownIds` | RT-N1, RT-N1b (complete read unchanged), RT-N1c, RT-N1d |
+
+RT-N1 residual (not fixed, stated): with an incomplete read, a meeting whose rows all fell outside the window gets NO
+records on a NEW generation (a re-save replaces the source first); nothing is deleted by the re-sync. Making the read
+complete needs a per-meeting filter on `listMeetingQueue` (an existing proposals-store query) -- left as a follow-up
+rather than changing that query in this round.
+
+Fixture: `scripts/fixtures/trinnex-v2/fake-store.ts` now answers the action SELECT with `pid` (the new
+`metadata->>'proposal_id'` column it selects).
+
+Results: redteam 53 pass, resync 3 pass; ALL TRINNEX SUITES GREEN; tsc clean; `bun scripts/meeting-triage.test.ts` 69
+passed; `bun scripts/meeting-triage-sql.test.ts` (real local Postgres, runs the `LIMIT ${MEETING_QUEUE_LIMIT}` query)
+34 passed.
+
+| # | Guard | Mutation | Must-fail test | Outcome |
+|---|---|---|---|---|
+| m67 | failed copy -> no fingerprint | `payload.actionsHash` always | RT-Q1 | FIRED (control EQUIVALENT) |
+| m68 | finish stores $5 as given | `COALESCE($5, trinnex_actions_hash)` restored | RT-Q1b | FIRED (control EQUIVALENT) |
+| m69 | whole re-sync scan | `LIMIT 100` restored | RT-Q3 | first run UNDETERMINED (the moved file used plain `test`, no `FAIL <name>` line); wrapper added, re-run FIRED (control EQUIVALENT) |
+| m70 | incomplete read passes the seen ids | `knownIds = null` | RT-N1c | first run UNDETERMINED (same); re-run FIRED (control EQUIVALENT) |
+| m71 | unseen stale records kept | stale = every unwanted record | RT-N1 | FIRED (control EQUIVALENT) |
+| m72 | limit detection | `complete = true` | RT-N1c | first run UNDETERMINED (same); re-run FIRED (control EQUIVALENT) |
+
