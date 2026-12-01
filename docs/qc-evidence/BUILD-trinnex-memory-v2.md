@@ -284,7 +284,8 @@ TRINNEX SUITES GREEN; `npx tsc --noEmit -p .` clean; W1 personal golden green (p
 | m57 | negation backstop | check removed | RT-G6 | FIRED (control EQUIVALENT) |
 | m58 | instruction backstop | check removed | RT-G11 | FIRED (control EQUIVALENT) |
 | m59 | personal: "migraines?" | alternative removed | RT-G7.1 | FIRED (control EQUIVALENT) |
-| m59b | personal: "wife" | alternative removed | RT-G7.5 | INERT, behaviourally equivalent for that string ("in hospital" also matches it). A positive "his wife is travelling" was added to the RT-G-neg vocabulary test; re-run below |
+| m59b | personal: "wife" | alternative removed | RT-G7.5 | INERT, behaviourally equivalent for that string ("in hospital" also matches it). A positive "his wife is travelling" was added to the RT-G-neg vocabulary test (e039464f) |
+| m59c | personal: "wife" | alternative removed | RT-G-neg work vocabulary (has "his wife is travelling") | FIRED (control EQUIVALENT) |
 | m60 | possessive "the user's" -> label | branch disabled | RT-G9 "the user's team" | FIRED (control EQUIVALENT) |
 | m61 | bare weekdays relative | weekdays removed | RT-G10 "by Friday" | FIRED (control EQUIVALENT) |
 | m61b | "within ..." relative | `within` removed | RT-G10 "within two weeks" | FIRED (control EQUIVALENT) |
