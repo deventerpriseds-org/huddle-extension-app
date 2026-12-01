@@ -60,7 +60,7 @@ Timings and differential results come from scratch scripts that compare origin/m
 |---|---|---|
 | T10 bare URL + 20 KB of `)` | 0 ms | **2 588 ms** |
 | T10 bare URL + 60 KB of `)` | 1 ms | **21 370 ms** |
-| T10 bare URL + 200 KB of `)` | 2 ms | see addendum |
+| T10 bare URL + 200 KB of `)` | 2 ms | **316 741 ms** |
 | T11/T12 bare URL + 20 KB of `]` (text or HTML) | 0-1 ms | 2 572-2 601 ms |
 | T9 bare URL + 20 KB of `.` | 0 ms | 2 ms |
 | T1 200 KB of `<a title="` (unclosed quote) | 5 603 ms | **12 241 ms** |
@@ -125,3 +125,5 @@ R4-R8 are low and can be logged as rows. If the owner accepts R1 as an unrealist
 because the Move-to select change (defect 11) has had no browser run.
 
 ## Addendum: 200 KB timing for T10
+
+Observed: bare URL + 200 KB of `)`: 0908fe5f **2 ms**, ccd1a448 **316 741 ms (5 min 17 s)**, one link both. That confirms R1 is quadratic at the size the brief asked for. A Teams message body is capped at roughly 28 KB, which by the measured curve costs about 5 s per crafted message per pass.
