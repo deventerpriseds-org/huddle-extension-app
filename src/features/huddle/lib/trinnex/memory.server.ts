@@ -866,7 +866,9 @@ async function searchTrinnexFacts(
   owner: string,
   query: string,
   sources: string[] | undefined,
-  speaker: string | undefined,
+  /** Fix round 1 (RT-R1): "<source>|<lower-case ORIGINAL label>" keys of the voices the speaker filter resolved to
+   *  through the CURRENT speaker maps, never the ingest-time name. */
+  speakerKeys: string[] | undefined,
 ): Promise<FactRow[]> {
   const q = factQueryText(query);
   if (!q) return [];
@@ -876,9 +878,9 @@ async function searchTrinnexFacts(
     params.push(sources);
     where += ` AND c.source = ANY($${params.length}::text[])`;
   }
-  if (speaker) {
-    params.push(speaker);
-    where += ` AND lower(c.metadata->>'speaker') = lower($${params.length})`;
+  if (speakerKeys) {
+    params.push(speakerKeys);
+    where += ` AND (c.source || '|' || lower(COALESCE(c.metadata->>'speaker_label', c.metadata->>'speaker'))) = ANY($${params.length}::text[])`;
   }
   params.push(FACT_K);
   const { rows } = await pool.query(
@@ -897,7 +899,21 @@ async function searchTrinnexFacts(
   return rows as FactRow[];
 }
 
-async function loadCatalog(pool: PoolLike, owner: string): Promise<CatalogEntry[]> {
+/** One speaker of a source as stored: its ORIGINAL label (speaker_label, else the stored speaker), which metadata
+ *  field holds it, and the name stored at ingest. */
+interface Voice {
+  label: string;
+  field: "speaker_label" | "speaker";
+  ingest: string;
+}
+
+/** Pure (RT-R1): the name a voice is shown as NOW -- the label through the source's CURRENT map when one came back,
+ *  else the name stored at ingest (the same rule as citationFor). */
+function voiceName(v: Voice, map: Readonly<Record<string, string>> | undefined): string {
+  return map ? (displaySpeaker(v.label, map) ?? v.ingest) : v.ingest;
+}
+
+async function loadCatalog(pool: PoolLike, owner: string, voices?: Map<string, Voice[]>): Promise<CatalogEntry[]> {
   const { rows } = await pool.query(
     `SELECT source, metadata FROM rag_chunks WHERE source LIKE 'trinnex:%' AND lower(metadata->>'owner_email') = $1`,
     [owner],
@@ -919,6 +935,13 @@ async function loadCatalog(pool: PoolLike, owner: string): Promise<CatalogEntry[
       by.set(r.source, e);
     }
     if (typeof m.speaker === "string" && !e.speakers.includes(m.speaker)) e.speakers.push(m.speaker);
+    if (voices && typeof m.speaker === "string" && m.speaker.trim()) {
+      const hasLabel = typeof m.speaker_label === "string" && m.speaker_label.trim().length > 0;
+      const v: Voice = { label: hasLabel ? (m.speaker_label as string) : m.speaker, field: hasLabel ? "speaker_label" : "speaker", ingest: m.speaker };
+      const list = voices.get(r.source) ?? [];
+      if (!list.some((x) => x.field === v.field && x.label.toLowerCase() === v.label.toLowerCase())) list.push(v);
+      voices.set(r.source, list);
+    }
   }
   return [...by.values()];
 }
@@ -969,11 +992,20 @@ export async function searchTrinnex(
     let live: Set<string> | null = null;
     let liveInfo: LiveSources | null = null;
     let catalog: CatalogEntry[] = [];
+    const voices = new Map<string, Voice[]>();
     if (needsCatalog) {
-      catalog = await loadCatalog(pool, owner);
+      catalog = await loadCatalog(pool, owner, voices);
       liveInfo = await deps.liveSources(owner, catalog.map((e) => e.source));
       live = liveInfo.live;
       catalog = catalog.filter((e) => live!.has(e.source));
+      // Fix round 1 (RT-R1, AC-W16/W47): a speaker is matched by the name shown NOW (the ORIGINAL label through the
+      // source's CURRENT map), never the name stored at ingest -- so after a re-map "what did Pat say" no longer finds
+      // the relabelled speaker's words, and the new name finds them without a re-ingest.
+      const maps = liveInfo.speakerMaps;
+      for (const e of catalog) {
+        const vs = voices.get(e.source);
+        if (vs) e.speakers = [...new Set(vs.map((v) => voiceName(v, maps?.get(e.source))))];
+      }
     }
     const sel = needsCatalog ? selectSources(catalog, filters) : ({ kind: "all" } as const);
     if (sel.kind === "ambiguous") {
@@ -989,18 +1021,60 @@ export async function searchTrinnex(
     const queryVec = await deps.embed(query);
     const sourcesFilter = sel.kind === "sources" ? sel.sources : undefined;
     const speakerFilter = sel.kind === "sources" && sel.speaker ? sel.speaker : undefined;
+    // RT-R1: the voices (source + ORIGINAL label) whose CURRENT name is the resolved speaker.
+    const chosen: Array<{ source: string; voice: Voice }> = [];
+    if (speakerFilter && sourcesFilter) {
+      const want = speakerFilter.trim().toLowerCase();
+      for (const src of sourcesFilter) {
+        for (const v of voices.get(src) ?? []) {
+          if (voiceName(v, liveInfo?.speakerMaps?.get(src)).trim().toLowerCase() === want) chosen.push({ source: src, voice: v });
+        }
+      }
+    }
     // Memory v2 (AC-W45): facts too. Additive -- the passage results below are unchanged.
-    const factRows = await searchTrinnexFacts(pool, owner, query, sourcesFilter, speakerFilter);
-    const rows: ChunkRow[] = await store().searchChunks({
+    const factRows = await searchTrinnexFacts(
+      pool,
+      owner,
       query,
-      queryVec,
-      k: 8,
-      scope: "global",
-      withMetadata: true,
-      sources: sel.kind === "sources" ? sel.sources : undefined,
-      // owner_email ALWAYS (AC-C7); speaker only when the filter resolved one.
-      metadataMatch: { owner_email: owner, ...(sel.kind === "sources" && sel.speaker ? { speaker: sel.speaker } : {}) },
-    });
+      sourcesFilter,
+      speakerFilter ? chosen.map((c) => `${c.source}|${c.voice.label.toLowerCase()}`) : undefined,
+    );
+    const search = (sources: string[] | undefined, match: Record<string, string>) =>
+      store().searchChunks({
+        query,
+        queryVec,
+        k: 8,
+        scope: "global",
+        withMetadata: true,
+        sources,
+        // owner_email ALWAYS (AC-C7); the speaker's label (or stored speaker) only when the filter resolved one.
+        metadataMatch: { owner_email: owner, ...match },
+      });
+    let rows: ChunkRow[];
+    if (!speakerFilter) rows = await search(sel.kind === "sources" ? sel.sources : undefined, {});
+    else {
+      // One search per distinct (field, label) -- usually one -- each limited to the sources where that label is the
+      // speaker NOW; merged by score.
+      const groups = new Map<string, { field: Voice["field"]; label: string; sources: string[] }>();
+      for (const c of chosen) {
+        const k = `${c.voice.field}|${c.voice.label.toLowerCase()}`;
+        const g = groups.get(k) ?? { field: c.voice.field, label: c.voice.label, sources: [] };
+        if (!g.sources.includes(c.source)) g.sources.push(c.source);
+        groups.set(k, g);
+      }
+      const seen = new Set<string>();
+      rows = [];
+      for (const g of groups.values()) {
+        for (const r of await search(g.sources, { [g.field]: g.label })) {
+          const key = r.id ?? `${r.source}|${r.text}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          rows.push(r);
+        }
+      }
+      rows.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+      rows = rows.slice(0, 8);
+    }
     const candidates = rows.filter((r) => (r.score ?? 0) >= TRINNEX_MIN_SCORE && (r.source ?? "").startsWith("trinnex:"));
     // ONE live lookup per search (loop-2): over the catalog when loaded, else over every candidate's AND fact's source.
     let maps = liveInfo?.speakerMaps;

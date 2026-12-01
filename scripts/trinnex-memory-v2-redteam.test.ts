@@ -217,3 +217,130 @@ test("RT-G-neg numbers: words and digits agree, and an unsure number never match
   expect(wf.objectSupported("45", "It's like forty, fifty, maybe? I'd have to check.")).toBe(false);
   expect(wf.objectSupported("next Friday (said 2026-11-12)", "Let's have the draft done by next Friday.", "2026-11-12")).toBe(true);
 });
+
+// ── RT-R1: the speaker FILTER after a relabel (AC-W16 / AC-W47) ─────────────────────────────────────────────────
+const mem = await import(`${SRC}/trinnex/memory.server.ts`);
+const OWNER = "test-owner@example.com";
+const SOURCE = "trinnex:meeting:ff-rt-r1";
+const TEXT = "I prefer stacked bars for the board pack.";
+
+// Moved verbatim from scripts/redteam-v2/retrieval-digest-injection.test.ts.
+test("RT-R1 after re-mapping Speaker 2 from Pat to Lee, a 'what did Pat say' search never returns Speaker 2's words", async () => {
+  const md = { owner_email: OWNER, title: "Test-Planning sync", date: "2026-11-12", kind: "transcript", sourceId: "ff-rt-r1", speaker: "Pat Example", speaker_label: "Speaker 2", at: "01:05" };
+  const pool = {
+    query: async (sql: string) => {
+      if (/SELECT source, metadata FROM rag_chunks/.test(sql)) return { rows: [{ source: SOURCE, metadata: md }] };
+      if (/FROM rag_triples t JOIN rag_chunks c/.test(sql))
+        return { rows: [{ subject: "Speaker 2", predicate: "person_preference: prefers", object: "stacked bars", source: SOURCE, text: TEXT, metadata: md }] };
+      if (/ORDER BY embedding/.test(sql))
+        return { rows: [{ id: "c-1", scope: "global", agent_id: null, text: TEXT, source: SOURCE, created_at: new Date(), author_agent_ids: [], score: 0.9, metadata: md }] };
+      return { rows: [] };
+    },
+  };
+  mem.__setTrinnexDepsForTest({
+    getPool: () => pool,
+    configured: () => true,
+    embed: async () => [0.1, 0.2, 0.3],
+    extractTriples: async () => ({ triples: [], failureKind: null }),
+    generateDigest: async () => ({ failureKind: "not_expected" }),
+    reportFailure: async () => {},
+    liveSources: async (_o: string, keys: string[]) => ({
+      live: new Set(keys),
+      removingSince: new Map(),
+      meetingsChecked: true,
+      speakerMaps: new Map([[SOURCE, { "Speaker 2": "Lee Sample" }]]),
+    }),
+  });
+  const r: any = await mem.searchTrinnex({ query: "board pack chart preference", speaker: "Pat" }, OWNER);
+  const shown = [...(r.results ?? []).map((x: any) => x.speaker), ...(r.facts ?? []).map((f: any) => f.citation.speaker)];
+  // Whatever comes back for a Pat filter must be Pat's words (or nothing).
+  for (const s of shown) expect(s).toMatch(/Pat/);
+});
+
+// A fake Trinnex pool that APPLIES the search SQL's filters (sources, metadataMatch, fact speaker keys), so the
+// relabel tests below see what the real query would return.
+type Row = { id: string; source: string; text: string; metadata: Record<string, unknown> };
+function filteringPool(rows: Row[], facts: Array<{ chunk: string; subject: string; predicate: string; object: string }>, seen: string[]) {
+  return {
+    query: async (sql: string, params: any[] = []) => {
+      seen.push(sql);
+      if (/SELECT source, metadata FROM rag_chunks/.test(sql)) return { rows: rows.map((r) => ({ source: r.source, metadata: r.metadata })) };
+      if (/FROM rag_triples t JOIN rag_chunks c/.test(sql)) {
+        const k = /= ANY\(\$(\d+)::text\[\]\)$/m.exec(sql.split("\n").find((l) => l.includes("COALESCE(c.metadata->>'speaker_label'")) ?? "");
+        const keys: string[] | null = k ? params[Number(k[1]) - 1] : null;
+        const out = [];
+        for (const f of facts) {
+          const c = rows.find((r) => r.id === f.chunk)!;
+          const key = `${c.source}|${String(c.metadata.speaker_label ?? c.metadata.speaker ?? "").toLowerCase()}`;
+          if (keys && !keys.includes(key)) continue;
+          out.push({ subject: f.subject, predicate: f.predicate, object: f.object, source: c.source, text: c.text, metadata: c.metadata });
+        }
+        return { rows: out };
+      }
+      if (/ORDER BY embedding/.test(sql)) {
+        let out = rows;
+        const src = /source = ANY\(\$(\d+)::text\[\]\)/.exec(sql);
+        if (src) out = out.filter((r) => (params[Number(src[1]) - 1] as string[]).includes(r.source));
+        for (const mm of sql.matchAll(/lower\(metadata->>\$(\d+)\) = lower\(\$(\d+)\)/g)) {
+          const key = String(params[Number(mm[1]) - 1]);
+          const v = String(params[Number(mm[2]) - 1]).toLowerCase();
+          out = out.filter((r) => String(r.metadata[key] ?? "").toLowerCase() === v);
+        }
+        return { rows: out.map((r) => ({ ...r, scope: "global", agent_id: null, created_at: new Date(), author_agent_ids: [], score: 0.9 })) };
+      }
+      return { rows: [] };
+    },
+  };
+}
+const mdOf = (source: string, speaker: string, label: string, at: string) => ({
+  owner_email: OWNER, title: "Test-Planning sync", date: "2026-11-12", kind: "transcript", sourceId: source.split(":")[2], speaker, speaker_label: label, at,
+});
+function relabelDeps(pool: unknown, maps: Map<string, Record<string, string>>) {
+  mem.__setTrinnexDepsForTest({
+    getPool: () => pool as never,
+    configured: () => true,
+    embed: async () => [0.1, 0.2, 0.3],
+    extractTriples: async () => ({ triples: [], failureKind: null }),
+    generateDigest: async () => ({ failureKind: "not_expected" }),
+    reportFailure: async () => {},
+    liveSources: async (_o: string, keys: string[]) => ({ live: new Set(keys), removingSince: new Map(), meetingsChecked: true, speakerMaps: maps }),
+  });
+}
+
+test("RT-R1b after the same re-map, the NEW name finds Speaker 2's words and facts without a re-ingest", async () => {
+  const rows: Row[] = [
+    { id: "c-1", source: SOURCE, text: TEXT, metadata: mdOf(SOURCE, "Pat Example", "Speaker 2", "01:05") },
+    { id: "c-2", source: SOURCE, text: "Thanks. I'll take the vendor follow-up.", metadata: mdOf(SOURCE, "Speaker 3", "Speaker 3", "02:30") },
+  ];
+  const seen: string[] = [];
+  relabelDeps(filteringPool(rows, [{ chunk: "c-1", subject: "Speaker 2", predicate: "person_preference: prefers", object: "stacked bars" }], seen), new Map([[SOURCE, { "Speaker 2": "Lee Sample" }]]));
+  const r: any = await mem.searchTrinnex({ query: "board pack chart preference", speaker: "Lee" }, OWNER);
+  expect(r.status).toBe("ok");
+  expect(r.results.map((x: any) => [x.speaker, x.quote])).toEqual([["Lee Sample", TEXT]]);
+  expect(r.facts.map((f: any) => f.citation.speaker)).toEqual(["Lee Sample"]);
+  // and the OLD name is gone from the speakers a filter can resolve
+  const old: any = await mem.searchTrinnex({ query: "board pack", speaker: "Pat" }, OWNER);
+  expect(old.status).toBe("miss");
+});
+
+test("RT-R1c two meetings whose 'Speaker 2' are different people: the filter takes only the meeting where it is that person", async () => {
+  const A = "trinnex:meeting:ff-rt-a";
+  const B = "trinnex:meeting:ff-rt-b";
+  const rows: Row[] = [
+    { id: "a-1", source: A, text: "Pat's line in A.", metadata: mdOf(A, "Speaker 2", "Speaker 2", "00:10") },
+    { id: "b-1", source: B, text: "Lee's line in B.", metadata: mdOf(B, "Speaker 2", "Speaker 2", "00:10") },
+  ];
+  const seen: string[] = [];
+  relabelDeps(filteringPool(rows, [{ chunk: "a-1", subject: "Speaker 2", predicate: "decision: said", object: "line" }, { chunk: "b-1", subject: "Speaker 2", predicate: "decision: said", object: "line" }], seen), new Map([[A, { "Speaker 2": "Pat Example" }], [B, { "Speaker 2": "Lee Sample" }]]));
+  const r: any = await mem.searchTrinnex({ query: "line", speaker: "Pat" }, OWNER);
+  expect(r.results.map((x: any) => x.quote)).toEqual(["Pat's line in A."]);
+  expect(r.facts.map((f: any) => f.citation.sourceId)).toEqual(["ff-rt-a"]);
+});
+
+test("RT-R1d no current map came back: the ingest-time name still filters (unchanged behaviour)", async () => {
+  const rows: Row[] = [{ id: "c-1", source: SOURCE, text: TEXT, metadata: mdOf(SOURCE, "Pat Example", "Speaker 2", "01:05") }];
+  const seen: string[] = [];
+  relabelDeps(filteringPool(rows, [], seen), new Map());
+  const r: any = await mem.searchTrinnex({ query: "board pack", speaker: "Pat" }, OWNER);
+  expect(r.results.map((x: any) => x.speaker)).toEqual(["Pat Example"]);
+});

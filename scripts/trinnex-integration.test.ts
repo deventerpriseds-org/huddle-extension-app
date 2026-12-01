@@ -58,14 +58,15 @@ const fakePool = {
     if (/FROM rag_triples t JOIN rag_chunks c/.test(sql)) {
       const words = String(params[1]).toLowerCase().split(" or ");
       const src = /c\.source = ANY\(\$(\d+)::text\[\]\)/.exec(sql);
-      const spk = /lower\(c\.metadata->>'speaker'\) = lower\(\$(\d+)\)/.exec(sql);
+      // Fix round 1 (RT-R1): "<source>|<lower label>" keys; the label is speaker_label, else the stored speaker.
+      const spk = /lower\(COALESCE\(c\.metadata->>'speaker_label', c\.metadata->>'speaker'\)\)\) = ANY\(\$(\d+)::text\[\]\)/.exec(sql);
       const out = [];
       for (const f of facts) {
         const c = rows.find((r) => r.id === f.chunkId);
         if (!c || f.agentId !== `${c.source}|${params[2]}`) continue;
         if (String(c.metadata.owner_email ?? "").toLowerCase() !== params[0]) continue;
         if (src && !(params[Number(src[1]) - 1] as string[]).includes(c.source)) continue;
-        if (spk && String(c.metadata.speaker ?? "").toLowerCase() !== String(params[Number(spk[1]) - 1]).toLowerCase()) continue;
+        if (spk && !(params[Number(spk[1]) - 1] as string[]).includes(`${c.source}|${String(c.metadata.speaker_label ?? c.metadata.speaker ?? "").toLowerCase()}`)) continue;
         const hay = `${f.subject} ${f.predicate} ${f.object}`.toLowerCase();
         if (!words.some((w) => hay.includes(w))) continue;
         out.push({ subject: f.subject, predicate: f.predicate, object: f.object, source: c.source, text: c.text, metadata: c.metadata });

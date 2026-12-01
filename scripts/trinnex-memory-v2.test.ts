@@ -474,8 +474,10 @@ t("W47 a speaker filter narrows facts to that speaker's passages; owner scope al
           : [];
   await mem.searchTrinnex({ query: "vendor follow-up", speaker: "Pat" }, OWNER);
   const sql = factSql()!;
-  expect(sql.sql).toContain("lower(c.metadata->>'speaker') = lower(");
-  expect(sql.params).toContain("Pat Example");
+  // Fix round 1 (RT-R1): the filter matches the speaker's ORIGINAL label per source (the voices whose CURRENT name is
+  // the resolved speaker), never the ingest-time name; a row without a label falls back to its stored speaker.
+  expect(sql.sql).toContain("(c.source || '|' || lower(COALESCE(c.metadata->>'speaker_label', c.metadata->>'speaker'))) = ANY(");
+  expect(sql.params).toContainEqual([`${SRC_M1}|pat example`]);
   expect(sql.sql).toContain("c.source = ANY(");
   // no owner -> no query at all
   calls = [];

@@ -27,43 +27,6 @@ const OWNER = "test-owner@example.com";
 const SOURCE = "trinnex:meeting:ff-rt-r1";
 const TEXT = "I prefer stacked bars for the board pack.";
 
-// ── RT-R1 (AC-W16 / AC-W47): after a relabel, the OLD name still filters to the relabelled speaker's words ───────────
-// Speaker 2 was mapped to "Pat Example" at ingest, then the owner corrected it to "Lee Sample" (Q3 relabel, no
-// re-ingest). "What did Pat say" resolves the speaker filter through the catalog of INGEST-TIME names
-// (memory.server.ts loadCatalog :921, fact filter :881, passage metadataMatch :1002), so Speaker 2's words come
-// back for Pat -- displayed as Lee Sample. The build doc's deviation only names the NEW-name half ("finds nothing").
-test("RT-R1 after re-mapping Speaker 2 from Pat to Lee, a 'what did Pat say' search never returns Speaker 2's words", async () => {
-  const md = { owner_email: OWNER, title: "Test-Planning sync", date: "2026-11-12", kind: "transcript", sourceId: "ff-rt-r1", speaker: "Pat Example", speaker_label: "Speaker 2", at: "01:05" };
-  const pool = {
-    query: async (sql: string) => {
-      if (/SELECT source, metadata FROM rag_chunks/.test(sql)) return { rows: [{ source: SOURCE, metadata: md }] };
-      if (/FROM rag_triples t JOIN rag_chunks c/.test(sql))
-        return { rows: [{ subject: "Speaker 2", predicate: "person_preference: prefers", object: "stacked bars", source: SOURCE, text: TEXT, metadata: md }] };
-      if (/ORDER BY embedding/.test(sql))
-        return { rows: [{ id: "c-1", scope: "global", agent_id: null, text: TEXT, source: SOURCE, created_at: new Date(), author_agent_ids: [], score: 0.9, metadata: md }] };
-      return { rows: [] };
-    },
-  };
-  mem.__setTrinnexDepsForTest({
-    getPool: () => pool,
-    configured: () => true,
-    embed: async () => [0.1, 0.2, 0.3],
-    extractTriples: async () => ({ triples: [], failureKind: null }),
-    generateDigest: async () => ({ failureKind: "not_expected" }),
-    reportFailure: async () => {},
-    liveSources: async (_o: string, keys: string[]) => ({
-      live: new Set(keys),
-      removingSince: new Map(),
-      meetingsChecked: true,
-      speakerMaps: new Map([[SOURCE, { "Speaker 2": "Lee Sample" }]]),
-    }),
-  });
-  const r: any = await mem.searchTrinnex({ query: "board pack chart preference", speaker: "Pat" }, OWNER);
-  const shown = [...(r.results ?? []).map((x: any) => x.speaker), ...(r.facts ?? []).map((f: any) => f.citation.speaker)];
-  // Whatever comes back for a Pat filter must be Pat's words (or nothing).
-  for (const s of shown) expect(s).toMatch(/Pat/);
-});
-
 // ── RT-D1 (AC-W18/W19): a decision bullet whose stamp is off by a second makes the digest CLAIM no decisions ─────────
 // buildDigest drops the uncitable bullet (correct) but then writes "None recorded." (digest.ts:145): the stored digest
 // asserts that no decision was recorded although the model reported one. Same for the whole section when segment
