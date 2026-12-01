@@ -638,3 +638,69 @@ there too (round 1's RT-Q1 already covered the returned-failure case; kept as a 
 | r2m47 | a returned failure is not fingerprinted | failure ignored | R2-Q3 | FIRED (control EQUIVALENT) |
 
 Results: verify 130 pass, verify-resync 5 pass; ALL TRINNEX SUITES GREEN (29 files); tsc clean.
+
+### Round 2, chunk 4 -- metadata lines in the action-item copy (W28 / S-24: VF1-VF4)
+
+The verifier's W28 finding had two halves: the spellings (VF1-VF4) and the SHAPE (a new parallel label list in
+`action-items.ts` instead of extending `isMetadataDetail`, which the AC named). Both are fixed:
+
+- `proposals/meeting-triage.ts`: `METADATA_LABEL` (the list `isMetadataDetail` decides with) EXTENDED with an optional
+  "discussion " / "meeting " prefix. `detailLineOf` never yields such a label, so the triage split is unchanged
+  (R2-H12 pins `splitActionItems` output on a block containing these lines). New, additive `metadataLineDetail(line)`
+  reads a whole line in the other spellings -- bold / italic / underscored label, no colon, a dash or an opening bracket
+  as the separator -- and hands it to the SAME `DETAIL_LABEL` rule as `detailLineOf`.
+- `trinnex/action-items.ts`: its own `METADATA_LINE` list is gone. `isMetadataLine(line)` = `metadataLineDetail` +
+  `isMetadataDetail` (a metadata label whose value states no action). One rule for the triage view and the memory copy.
+
+Consequence (memory copy only, not live): a queue row whose whole line is a metadata label with a non-action value
+("Due date: Friday", "Owner: Pat") is no longer copied as an action item; round 1 copied it unless the value was only
+times / "not stated". A line with an action verb ("Owner: Robin to book the harbor review", "Deadline: ship the beta by
+Friday") is still copied (R2-H7, R2-H8).
+
+Not changed, flagged for the owner: the TRIAGE queue still turns "Discussion timestamp: (..)" and "Timestamp - 11:02"
+into queue items (R2-H12 pins today's behaviour). Making the triage split drop them would change the existing Actions
+view, so it needs the owner's thumbs-up first (repo rule); the memory copy no longer stores them either way.
+
+Rows: VF1-VF4 moved verbatim (`scripts/verify-v2/guard-attacks.test.ts` is now empty and removed). Invented: R2-H1..H6
+(`__Timestamps__:` with an en dash, `Meeting timestamp (..)`, `Due date - not stated`, `Assigned to: (unassigned)`,
+`• Timing – within two weeks`, `*Responsible party*: Not stated.`), R2-H7..H11 (real action items that look like
+metadata are still copied), R2-H12 (triage split unchanged). R2-H6 failed on the first draft of this chunk (single
+asterisk emphasis), which is why `metadataLineDetail` strips one-character emphasis around the label. Against the
+round-1 files (swapped in, restored): VF1-VF4 and R2-H1, H2, H3, H5, H6 FAIL there; R2-H4 passed there too.
+
+| # | Guard | Mutation | Must-fail test | Outcome |
+|---|---|---|---|---|
+| r2m48 | "discussion" prefix in `METADATA_LABEL` | prefix removed | VF3 | FIRED (control EQUIVALENT) |
+| r2m49 | dash / bracket separator | rewrite off | VF4 | FIRED (control EQUIVALENT) |
+| r2m50 | one-character emphasis around the label | strip removed | R2-H6 | FIRED (control EQUIVALENT) |
+| r2m51 | prefix read off the line | prefix kept on the label | VF2 | FIRED (control EQUIVALENT) |
+| r2m52 | the metadata DECISION (`isMetadataDetail`: no action verb) | any label = metadata | R2-H7 | FIRED (control EQUIVALENT) |
+| r2m53 | the copy applies the rule | rule not applied | VF1 | FIRED (control EQUIVALENT) |
+
+Results: verify 146 pass, verify-resync 5 pass; ALL TRINNEX SUITES GREEN (29 files); `bun scripts/meeting-triage.test.ts`
+69 passed, 0 failed; `bun scripts/actions-accuracy.test.ts` 103 passed, 0 failed (both triage suites unchanged);
+tsc clean.
+
+### Fix round 2 summary (each verifier defect)
+
+| Verifier id(s) | AC | Verdict | Shape now | Commit | Test (suite) |
+|---|---|---|---|---|---|
+| VB1-VB8, VI1 (health/family) | W12 / Q5 | fixed | model flag `personal_life` (schema-required, missing = true) + category backstop over the supporting sentences, strict for person facts | 9d077ae4 | VB1-8, VI1, R2-B1..B25 (`trinnex-memory-v2-verify`) |
+| VC3-VC7, VI1 (negation / meaning) | W9 | fixed | every category; word polarity vs every supporting sentence; asides, "rather than", "instead of", "C, not B", "no longer", "ruled out", apostrophe-less forms | 9d077ae4 | VC3-7, R2-C1..C17 |
+| VA1-VA4 (misattribution) | W14 | fixed | referential name rule: case-sensitive whole word, no prefix, never vocative, ordinary-word names never sentence-initial / verb position; first-person support -> the label | 9d077ae4 | VA1-4, R2-A1..A18 |
+| VA5 (addressee) | W15 | fixed deterministically (was model-judged) | same rule: the addressee is vocative, and first-person support needs the label | 9d077ae4 | VA5, R2-A3, A4, A8 |
+| VA6 ("Speaker2") | W14 | fixed | `labelKey`: "Speaker2" / "speaker 2" / "SPEAKER  2" ARE the label and are stored as it | 9d077ae4 | VA6, R2-A14, A15, A18 |
+| VC8-VC10 (injection) | W51 / S-21 | fixed | passage-level taint, plus the NEXT passage, on any AI-addressing / jailbreak / write-it-down cue | 9d077ae4 | VC8-10, R2-D1..D10, R2-I1 (end to end) |
+| VC1, VC2 (numbers) | W10 | fixed | `amount` must state a number not part of the subject, in the subject's own clause | 9d077ae4 | VC1, VC2, R2-E1..E9 |
+| VD1, VD2, VD4 (digest lists) | W18 / W20 | fixed | any Markdown list marker; numbered questions read; any nested marker answers | 7dd10958 | VD1-4, R2-F1..F8 |
+| VE1 (digest label forges a line) | W51 | fixed | `oneLineLabel` + flattened text in the digest prompt | 7dd10958 | VE1, R2-F5, F6 |
+| VG1-VG3 (look-alike closers) | W51 | fixed | one `plainText` (NFKC + zero-width + soft hyphen) before escaping, in the label and in every guard | 7dd10958 | VG1-3, R2-G1..G4 |
+| VQ1 (0-passage fingerprint) | W26 | fixed | fingerprint only on affirmative evidence of a copy (`actionsInSync`) | d5f63c00 | VQ1, R2-Q1 |
+| VQ2 (head-of-line throw) | W26 | fixed | per-owner and per-meeting catch, failures counted by kind, bound kept | d5f63c00 | VQ2, VQ3 (`-verify-resync`), R2-Q2..Q4 |
+| VF1-VF4 (metadata lines) + the parallel list | W28 / S-24 | fixed | `isMetadataDetail` extended; `action-items.ts` uses it | 63364317 | VF1-4, R2-H1..H12 |
+| VR1, VR2, VP1-VP9 | W16, W1, W2 | were passing | VR1/VR2 moved into the suite; VP1-9 stay in `scripts/verify-v2/` (need origin/main via `git show`) | d5f63c00 | -- |
+
+Disputed: none. Changed assertion: `RT-G-neg mixed passage` (chunk 1, documented there; stricter). Not done in this
+round (outside the brief, still owed): live evals AC-W7 / W20 / W21 and the browser UAT for the badge, Retry and toast
+(W36, W39, W40) -- UI claims are NOT yet UAT-verified. Offline only: NOT merged, NOT deployed, no workflow run, no live
+data touched.

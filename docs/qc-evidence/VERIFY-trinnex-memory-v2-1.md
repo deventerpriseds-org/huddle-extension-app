@@ -2,7 +2,7 @@
 # WHY:        Tier 1 work (stores model output as work facts, names speakers and owners); needs a cold verifier
 # SUPERSEDES: nothing
 # SUPERSEDED-BY: nothing -- current
-# EVIDENCE:   this file; reproducers under scripts/verify-v2/ (run each with `bun test <file>`)
+# EVIDENCE:   this file; reproducers were under scripts/verify-v2/ -- fix round 2 MOVED every fixed one (assertions unchanged) to scripts/trinnex-memory-v2-verify.test.ts and scripts/trinnex-memory-v2-verify-resync.test.ts; only the VP1-VP9 origin/main comparison stays in scripts/verify-v2/ingest-remap-personal.test.ts. Round-2 record: BUILD-trinnex-memory-v2.md "Fix round 2 (verifier loop 1)".
 
 # VERIFY trinnex-memory-v2, loop 1
 
