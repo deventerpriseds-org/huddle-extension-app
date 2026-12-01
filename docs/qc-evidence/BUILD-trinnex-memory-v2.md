@@ -608,3 +608,33 @@ and restored): R2-F1, F3, F4, F5, F6, F7, G1, G2, G3 FAILED there (real misses);
 | r2m09b / r2m10b | chunk-1 r2m09 / r2m10 re-run at `plainText`'s new home | NFKC removed / zero-width strip removed | R2-D6 / R2-D7 | FIRED (control EQUIVALENT) x2 |
 
 Results: `bun test scripts/trinnex-memory-v2-verify.test.ts` 126 pass; ALL TRINNEX SUITES GREEN; tsc clean.
+
+### Round 2, chunk 3 -- action-item re-sync (W26: VQ1, VQ2)
+
+| Defect | Shape change | Where |
+|---|---|---|
+| VQ1 a 0-passage run stored the queue fingerprint although no action item was copied | the fingerprint is stored ONLY on affirmative evidence: `actionsInSync(r, queued)` = the copy RAN with no failure, or nothing was queued. A skipped copy (memory.server copies only after a passage is written) stores null, so the heartbeat re-sync copies the items on its next tick | `meeting-ingest.server.ts` `actionsInSync`, `runMeetingIngest` |
+| VQ2 one meeting's THROWN copy stopped every later meeting, every tick | per-OWNER try/catch around the queue read and per-MEETING try/catch around the copy; failures (thrown or returned) are counted and logged once per tick by KIND (`failures=N kinds=...`, never message text); the per-tick bound `max` still holds | `syncChangedMeetingActions` |
+
+Rows: VQ1 moved verbatim to `scripts/trinnex-memory-v2-verify.test.ts` (with VR1/VR2, which were already passing and
+guard the re-map search). VQ2/VQ3 moved verbatim to the companion file `scripts/trinnex-memory-v2-verify-resync.test.ts`
+(they mock `memory.server.ts` process-wide, which the real-ingest rows cannot share; same split as round 1's
+`-redteam-resync`). The harness gained two recorders (fingerprint UPDATEs, an owner whose queue read throws) and
+`resolveScopeByEmail` now echoes the owner; no VQ assertion changed. The VP1-VP9 rows stay in
+`scripts/verify-v2/ingest-remap-personal.test.ts`: they load origin/main's own file through `git show`, so they are a
+pre-merge comparison that needs that ref, not a suite row (VP1-VP9: 9 pass, 0 fail).
+Invented: R2-Q1 (pure fingerprint rule), R2-Q2 (one owner's queue read throws), R2-Q3 (a returned failure is never
+fingerprinted, the copied meeting is), R2-Q4 (the bound holds when a throw is skipped). Against the round-1
+`meeting-ingest.server.ts` (swapped in, restored byte for byte): VQ1, VQ2, R2-Q1, R2-Q2, R2-Q4 FAIL there; R2-Q3 passes
+there too (round 1's RT-Q1 already covered the returned-failure case; kept as a regression guard).
+
+| # | Guard | Mutation | Must-fail test | Outcome |
+|---|---|---|---|---|
+| r2m42 | nothing copied + items queued = not in sync | `return true` | VQ1 | FIRED (control EQUIVALENT) |
+| r2m43 | `runMeetingIngest` uses `actionsInSync` | round-1 rule restored | VQ1 | FIRED (control EQUIVALENT) |
+| r2m44 | per-meeting catch | catch removed | VQ2 (resync file) | FIRED (control EQUIVALENT) |
+| r2m45 | per-owner catch around the queue read | catch removed | R2-Q2 | FIRED (control EQUIVALENT) |
+| r2m46 | per-tick bound inside the loop | bound check removed | R2-Q4 | FIRED (control EQUIVALENT) |
+| r2m47 | a returned failure is not fingerprinted | failure ignored | R2-Q3 | FIRED (control EQUIVALENT) |
+
+Results: verify 130 pass, verify-resync 5 pass; ALL TRINNEX SUITES GREEN (29 files); tsc clean.
