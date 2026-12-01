@@ -570,3 +570,41 @@ Mutation proofs (`scripts/mutate.sh`, anchors/replacements from files, test comm
 | r2m27 | a number-less piece joins the next | every piece its own clause | R2-E9 | FIRED (control EQUIVALENT) |
 | r2m28 | `amountPlaced` wired for `amount` | never applied | VC2 | FIRED (control EQUIVALENT) |
 | r2m29 | AI-addressed cue (message/note to the bot) | regex never matches | R2-D1 | FIRED (control EQUIVALENT) |
+
+### Round 2, chunk 2 -- digest lists, digest prompt sanitising, look-alike delimiters (W18/W20, VE1, VG1-3)
+
+| Defect | Shape change | Where |
+|---|---|---|
+| VD1 / VD2 numbered or "+" decisions became "None recorded." | a list item is ANY Markdown marker (`-`, `*`, `+`, `1.`, `1)`): `BULLET` / `TOP_ITEM` / `NONE_ITEM`; the round-1 "Not listed" note still covers anything uncitable | `digest.ts` `citedBullet`, `buildDigest` |
+| VD4 numbered nested answer left a question open | `NESTED_ITEM` accepts every marker; numbered top-level QUESTIONS are now read at all (round 1 ignored them: R2-F7) | `buildDigest` |
+| VE1 a label with a newline forged a `[06:40] Speaker 1: ...` line | the digest prompt's label goes through `oneLineLabel` (now NFKC + zero-width strip first); the TEXT's own line breaks and control characters are flattened too (R2-F5: what was said could forge a line the same way) | `digestTranscript` |
+| VG1-3 look-alike closers | `plainText` (NFKC + zero-width + soft hyphen strip) MOVED from `work-facts.ts` to `triples.server.ts` and applied BEFORE passage-tag escaping and inside `oneLineLabel`; `work-facts.ts` re-exports it, so the request body, the label and every guard share ONE normaliser | `triples.server.ts` `plainText`, `workFactsUserContent`, `oneLineLabel` |
+
+Effect on the model's input: NFKC rewrites only compatibility characters (full-width letters, ligatures, non-breaking
+spaces, superscripts); ordinary text reaches the model byte for byte (R2-G4). The personal request body is untouched
+(W1 golden green).
+
+Rows: VD1-VD4, VE1, VG1-VG3 moved verbatim to `scripts/trinnex-memory-v2-verify.test.ts`. Invented: R2-F1 (`1)` list),
+R2-F2 (`1. None recorded.` honest), R2-F3 (numbered uncited -> "Not listed"), R2-F4 (`+` nested answer), R2-F5 (text
+cannot forge), R2-F6 (full-width / zero-width / line-separator label), R2-F7 (numbered open questions counted), R2-F8
+(`+` decision kept), R2-G1 (soft hyphen), R2-G2 (full-width solidus), R2-G3 (look-alike closer in the LABEL), R2-G4
+(no over-normalising). Against the round-1 files (digest.ts, triples.server.ts, work-facts.ts from 6f1d02d2 swapped in
+and restored): R2-F1, F3, F4, F5, F6, F7, G1, G2, G3 FAILED there (real misses); F2 and G4 are negatives.
+
+| # | Guard | Mutation | Must-fail test | Outcome |
+|---|---|---|---|---|
+| r2m31 | numbered top-level items | `TOP_ITEM` = `-`/`*` only | VD1 | FIRED (control EQUIVALENT) |
+| r2m32 | `+` marker in `BULLET` | `+` removed | VD2 | INERT, behaviourally equivalent for VD2: the item is then uncitable, so the round-1 "Not listed" note (not "None recorded.") is written and VD2's assertion holds. R2-F8 added (the `+` decision must be KEPT) |
+| r2m32b | same | same | R2-F8 | FIRED (control EQUIVALENT) |
+| r2m33 | any nested marker answers | `-`/`*` only | VD4 | FIRED (control EQUIVALENT) |
+| r2m34 | `1. None recorded.` is not a dropped item | `-`/`*` only | R2-F2 | FIRED (control EQUIVALENT) |
+| r2m35 | label sanitised in the digest prompt | raw label | VE1 | FIRED (control EQUIVALENT) |
+| r2m36 | text line breaks flattened | raw text | R2-F5 | FIRED (control EQUIVALENT) |
+| r2m37 | normalise BEFORE escaping the passage | raw text escaped | VG3 | FIRED (control EQUIVALENT) |
+| r2m38 | label normalised | raw label | R2-G3 | FIRED (control EQUIVALENT) |
+| r2m39 | NFKC | removed | VG2 | FIRED (control EQUIVALENT) |
+| r2m40 | zero-width strip | removed | VG1 | FIRED (control EQUIVALENT) |
+| r2m41 | soft hyphen strip | removed | R2-G1 | FIRED (control EQUIVALENT) |
+| r2m09b / r2m10b | chunk-1 r2m09 / r2m10 re-run at `plainText`'s new home | NFKC removed / zero-width strip removed | R2-D6 / R2-D7 | FIRED (control EQUIVALENT) x2 |
+
+Results: `bun test scripts/trinnex-memory-v2-verify.test.ts` 126 pass; ALL TRINNEX SUITES GREEN; tsc clean.
