@@ -66,3 +66,32 @@ Anchors and replacements were files (not shell arguments).
 | m11 | REAL deps use the work extractor (memory.server.ts) | import swapped to the personal `extractTriplesDetailed` | W4 a Trinnex ingest sends the WORK prompt | FIRED (control EQUIVALENT) |
 
 (An earlier attempt passed `"FAIL <name>"` as the must-fail pattern and got UNDETERMINED for every row; mutate.sh wants the bare test name. Nothing was banked from that attempt.)
+
+## Chunk 2 — section H (retrieval reads the facts) + Q3 read-time relabel
+
+Commit 79634130.
+
+Files:
+- `memory.server.ts` — `searchTrinnex` also runs `searchTrinnexFacts`: rag_triples JOIN rag_chunks ON source_chunk_id, owner-scoped twice (`t.agent_id = c.source || '|' || <owner tag>` AND the passage's `owner_email`), never a digest or action-item passage (`NON_SPEECH_KINDS`), the same source / speaker filters as the passage search, full-text match on an OR of the question's content words (`factQueryText`: only letter/digit words reach `websearch_to_tsquery`), top 5 by rank then confidence. Facts from non-live sources are dropped (AC-W46). Still ONE live lookup per search (over passage AND fact sources). Result gains an optional `facts` array (category, subject, predicate, object, citation); `results` (passages) is unchanged. `citationFor` builds every citation: speaker = ORIGINAL label through the source's CURRENT map (falls back to the ingest-time name when no map came back), `speakerLabel` kept when it differs, `citeAs` "Digest of <title>" / "Action items of <title>" for non-speech records with `speaker` null. Quotes are verbatim windows (`quoteOf`).
+- `library.server.ts` — `liveTrinnexSources` selects `speaker_map` in the same single statement; `classifyLiveRows` returns `speakerMaps` (string entries only) for LIVE rows. Additive field.
+- `search.ts` — tool description: one ADDITIVE sentence telling the agent how to cite `facts` and `citeAs` records (AC-W48).
+- `scripts/trinnex-integration.test.ts` — the fake pool now models the fact join (owner-scoped), so the existing C7 owner-isolation test also exercises fact results. (Its old catalog route matched any SQL containing `LIKE 'trinnex:%'`, including the new fact query.)
+
+ACs covered (offline): W45, W46, W47 (owner scope + speaker filter on facts; the scope gate tests are unchanged and green), W16 (relabel display, 0 extraction calls), W17, W48 (citation fields), W53 (relabel path: 0 model calls besides the search's own query embedding).
+
+Test results: `npx tsc --noEmit -p .` clean; `bash scripts/trinnex-all-suites.sh` ALL TRINNEX SUITES GREEN (trinnex-memory-v2 52 pass).
+
+| # | Guard | Mutation | Must-fail test | Outcome |
+|---|---|---|---|---|
+| m12 | fact owner-tag join (SQL text) | `WHERE true` | W45 | FIRED (control EQUIVALENT) -- note: this pins the SQL TEXT; the behaviour is modelled by the integration fake (C7) |
+| m13 | non-live facts dropped | filter removed | W46 | FIRED (control EQUIVALENT) |
+| m14 | citation speaker through the current map | ingest-time name only | W16 | FIRED (control EQUIVALENT) |
+| m15 | fact subject through the current map | raw subject | W16 | FIRED (control EQUIVALENT) |
+| m16 | digest `citeAs` | digest branch removed | W48 | FIRED (control EQUIVALENT) |
+| m17 | live lookup returns speaker maps | `set` removed | H-L | FIRED (control EQUIVALENT) |
+| m18 | speaker filter on facts (SQL text) | clause removed | W47 | FIRED (control EQUIVALENT) |
+| m19 | facts are searched at all | fact search replaced by `[]` | W45 | FIRED (control EQUIVALENT) |
+
+### AC deviations (chunk 2)
+
+- **AC-W47 speaker FILTER after a relabel.** The filter ("what did Pat say") still matches the speaker name stored at ingest (`metadata.speaker`), exactly as the passage filter does today. After a re-map WITHOUT a re-ingest, the DISPLAY is correct (read-time map), but filtering by the NEW name finds nothing until the meeting is re-saved with "add to memory". Making the filter resolve through current maps needs the catalog to be rebuilt per search from labels + maps and the passage filter to match on `speaker_label`; left for a follow-up so the passage search's existing filter is not changed in this build. Digest and action-item records can never match a speaker filter (their `speaker` is null), so the "never the digest as if Pat said it" half holds.
