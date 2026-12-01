@@ -26,16 +26,15 @@ const FILE_EXT = /\.(pdf|docx?|xlsx?|xlsm|pptx?|csv|txt|md|rtf|zip|vsdx?|one|png
 /** SharePoint/OneDrive "share" links: /:w:/ Word, /:x:/ Excel, /:p:/ PowerPoint, /:b:/ PDF, /:t:/ text, /:i:/ image, /:v:/ video, /:u:/ other, /:f:/ folder. */
 const SHARE_LINK = /\/:[wxpbtivuf]:\//i;
 
+const NAMED: Record<string, string> = { quot: '"', apos: "'", lt: "<", gt: ">", nbsp: " ", amp: "&" };
+const codePoint = (n: number): string => String.fromCodePoint(Number.isFinite(n) && n >= 0 && n <= 0x10ffff ? n : 0xfffd);
+/** Pure: decode HTML entities in ONE pass (verifier loop 5, N1). The old chain of replaces let one entity's output
+ *  form a new entity for a later pass (`&#38;#x40;` -> `&#x40;` -> `@`), which changed a URL's host. One regex now
+ *  matches every form; its output is never scanned again. */
 const decodeEntities = (s: string): string =>
-  s
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d) <= 0x10ffff ? Number(d) : 0xfffd))
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16) <= 0x10ffff ? parseInt(h, 16) : 0xfffd))
-    .replace(/&amp;/gi, "&");
+  s.replace(/&(?:#(\d+)|#x([0-9a-f]+)|(quot|apos|lt|gt|nbsp|amp));/gi, (m, dec, hex, name) =>
+    dec !== undefined ? codePoint(Number(dec)) : hex !== undefined ? codePoint(parseInt(hex, 16)) : NAMED[String(name).toLowerCase()] ?? m,
+  );
 
 /** Pure: a usable http(s) URL, or null. Trailing sentence punctuation from a bare URL is trimmed. */
 export function cleanUrl(raw: unknown, bare = false, alreadyDecoded = false): string | null {

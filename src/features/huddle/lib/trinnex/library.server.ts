@@ -849,7 +849,8 @@ export async function listTeamsLinks(owners: string[], limit = 2000): Promise<Te
     // window above still applies to the URL.
     getPool().query(
       `SELECT url, category_override, sent_at FROM trinnex.teams_links
-        WHERE lower(owner_email) = ANY($1::text[]) AND category_override IS NOT NULL`,
+        WHERE lower(owner_email) = ANY($1::text[]) AND category_override IS NOT NULL
+        ORDER BY sent_at DESC`, // newest first: dedupe keeps the first of equal dates (verifier loop 5, N2)
       [set],
     ),
   ]);
@@ -868,7 +869,9 @@ export async function listTeamsLinks(owners: string[], limit = 2000): Promise<Te
   const listed = new Set(r.rows.map((x: Record<string, unknown>) => String(x.url)));
   // Override-only rows join the de-dupe for URLs already listed; they are older than the newest share, so they never
   // become the shown row -- they only carry the owner's choice.
-  const overrides = ov.rows
+  const when = (x: Record<string, unknown>) => new Date(x.sent_at as string).getTime() || 0;
+  const overrides = [...ov.rows]
+    .sort((a: Record<string, unknown>, b: Record<string, unknown>) => when(b) - when(a)) // newest first, in code too (N2)
     .filter((x: Record<string, unknown>) => typeof x.category_override === "string" && x.category_override !== "" && listed.has(String(x.url)))
     .map((x: Record<string, unknown>) => ({ ...toRow({ ...x, kind: "link" }), sentAt: new Date(0).toISOString(), override: String(x.category_override) }));
   return dedupeTeamsLinks([...r.rows.map(toRow), ...overrides], limit);
