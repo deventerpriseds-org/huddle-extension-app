@@ -125,3 +125,37 @@ Test results: `npx tsc --noEmit -p .` clean; `bash scripts/trinnex-all-suites.sh
 
 - **AC-W19 "equal to the `at` of a stored transcript passage".** A passage's `at` is the time of its FIRST line, but a decision is usually said mid-passage, so strict equality would delete most real bullets. Built rule: the bullet's time must equal the time of a stored transcript LINE (a segment, every one of which is inside a stored passage); the bullet keeps that line's own stamp. The citation for a bullet resolves to the passage whose `at` is the nearest at or before it (the same rule AC-W29 uses for action items). An invented time ("(99:99)", or any time that is no line's time) is still removed.
 - **Digest names.** The digest's transcript lines carry the speaker as mapped at ingest (the owner's confirmed mapping) or the raw label when unmapped. A later relabel (Q3) changes passage and fact display at read time, but the digest TEXT keeps the names it was written with until the meeting is re-ingested. The digest is cited as "Digest of <title>" and never as a speaker's words, so no statement is attributed through it.
+
+## Chunk 4 — section E (action items copied from the proposals queue), section F (provenance), resumable ingest
+
+Commits ce8c50bf, 7a49425f, 7820c600.
+
+Files:
+- `src/features/huddle/lib/trinnex/action-items.ts` (new, pure): `COPY_STATES` (proposed, approved, completed, delegated; Q4: never untriaged / dismissed), `actionRecordsFor(meetingId, queueRows, ownerName)` (the ONE state guard, the metadata-line filter, owner label: the typed assignee for delegated, the owner's display name for Mine), `isMetadataLine` (the triage `METADATA_LABEL` list + "discussion timestamp", values that are only times / "not stated"; used ONLY by the copy: the triage queue's own parsing is unchanged), `actionRecordText` (the Fireflies line verbatim, then "Action item: <title>" when the owner edited it, then "Owner: <label>. State: <state>. Item: <proposal id>"), `citedPassageAt` (nearest passage `at` at or before the line's stamp), `actionsFingerprint` (for the heartbeat re-sync in chunk 5).
+- `memory.server.ts`: `syncTrinnexActionItems(meeting, records)` makes memory EXACTLY the records: unchanged texts are kept (no embedding), new/changed are embedded and written (`metadata.kind = "action_item"`, `proposal_id`, `owner_label`, `state`, `at` = the line's stamp, `cites_passage_at`, speaker null, the meeting's title/date/series/participants/owner), stale ones are deleted (facts pointing at them first). Ingest calls it when `input.actionItems` is given (meetings only). Resumable ingest: `resume` (keep what an interrupted run of the same generation stored: no re-embed of a stored passage, no re-extraction of a passage marked `facts_done`, keep an existing digest), `checkpoints` (write the `facts_done` marker; the queue worker sets it on every run), `onProgress` (called after every durable step).
+- Tests: `scripts/fixtures/trinnex-v2/fake-store.ts` (stateful fake of rag_chunks / rag_triples with the real dedup rules; unknown SQL throws).
+
+ACs covered (offline): W24, W25, W26 (the sync half; the heartbeat trigger is chunk 5), W27, W28 / S-24, W29, W30, W31, W32, W33 (store + structural: the three `writeChunk` calls all write the `source` from `trinnexSourceKey`), W34 (removal during the digest step), W35 (sweeper takes digest + action records), W38 (ingest half: a run cut off twice still ends with P passages, no passage embedded twice, no duplicate facts, the digest kept on resume), W52 (action half), W56 (uploads: no action records).
+
+Test results: `npx tsc --noEmit -p .` clean; `bash scripts/trinnex-all-suites.sh` ALL TRINNEX SUITES GREEN (trinnex-memory-v2 76 pass).
+
+| # | Guard | Mutation | Must-fail test | Outcome |
+|---|---|---|---|---|
+| m27 | copied states (action-items.ts) | `COPY_STATES` filter removed | W24 | first run INERT: `ownerLabelFor` returned null for non-copied states too, so the two guards masked each other (behaviourally equivalent). Fixed in 7820c600 (ONE state guard); re-run FIRED (control EQUIVALENT). m27b (the other half, before the fix) was INERT for the same reason. |
+| m28 | delegated owner = assignee | owner name instead | W25 | FIRED (control EQUIVALENT) |
+| m29 | record text unique (owner/state/id) | text = line only | W27 | FIRED (control EQUIVALENT) |
+| m30 | metadata line never copied | filter removed | W24 | FIRED (control EQUIVALENT) |
+| m31 | cited passage at or BEFORE the stamp | `a > s` removed | W29 | FIRED (control EQUIVALENT) |
+| m32 | stale records deleted on sync | `stale = []` | W26 | FIRED (control EQUIVALENT) |
+| m33 | unchanged records not re-embedded | `keep` skip removed | W26 | FIRED (control EQUIVALENT) |
+| m34 | resumed run skips facts-done passages | skip removed | W38-ingest interrupted | FIRED (control EQUIVALENT) |
+| m35 | resumed run skips stored passages | lookup disabled | W38-ingest interrupted | FIRED (control EQUIVALENT) |
+| m36 | meetings only | `sourceKind` check removed | W52 (action half) / W56 | FIRED (control EQUIVALENT) |
+| m37 | resumed run keeps the digest | `prior?.hasDigest` -> false | W38-ingest interrupted | first run INERT (that test's cut never landed after the digest). New test "a resumed run keeps the digest..." added (7a49425f), which also exposed that the FIRST run of a generation wrote no facts-done markers (fixed: `checkpoints`). m37b re-run FIRED (control EQUIVALENT). |
+| m38 | first run writes checkpoints | `checkpoints` ignored | W38-ingest keeps the digest | FIRED (control EQUIVALENT) |
+
+### AC deviations (chunk 4)
+
+- **AC-W29 "text = the Fireflies action line verbatim".** The stored text STARTS with the line verbatim (so the citation quote is a verbatim substring) and then carries the owner, state and item id. A record whose text were the line alone would collapse with any other item with the same line under the passage dedup key (AC-W27's own finding), so both ACs cannot hold literally; W27 wins, W29's quote rule still holds.
+- **AC-W27 scenario.** In today's queue two items with the SAME title in one meeting get the SAME proposal id (`proposalId(owner, ref, normTitle)`), so the queue itself cannot hold two such rows. The copy still guarantees distinct records whenever the queue has distinct rows (different ids or owners); proven with two ids.
+- **AC-W28 filter scope.** The "Discussion timestamp: (..)" line is filtered from the MEMORY copy only. The proposals queue still shows such a line as an item today; changing the triage parser changes an existing flow and needs the owner's thumbs-up (recorded here as a follow-up, not done).
