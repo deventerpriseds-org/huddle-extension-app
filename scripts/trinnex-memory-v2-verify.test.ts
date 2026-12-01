@@ -604,3 +604,53 @@ test("R2-Q1 (pure) the fingerprint is claimed only on affirmative evidence of a 
   expect(W.actionsInSync({ actions: { added: 2, removed: 0, failure: null } }, 2)).toBe(true);
   expect(W.actionsInSync({ actions: { added: 0, removed: 1, failure: null } }, 0)).toBe(true); // stale copies removed
 });
+
+// ═══ ACTION-ITEM METADATA LINES (verifier rows VF1-VF4 moved verbatim from scripts/verify-v2/guard-attacks.test.ts) ═══
+const aiM = ai;
+const META = [
+  "**Discussion timestamp:** (11:02-11:40).",
+  "Discussion timestamp (11:02-11:40).",
+  "Discussion timestamp: 11:02 to 11:40.",
+  "Timestamp - 11:02",
+];
+META.forEach((line, i) => {
+  test(`VF${i + 1} metadata line is never copied as an action item: "${line}"`, () => {
+    const recs = ai.actionRecordsFor("m1", [{ id: `p${i}`, meetingId: "m1", state: "proposed", title: line, evidence: line, assignee: null }], "Owner");
+    expect(recs.length).toBe(0);
+  });
+});
+
+// ── R2-H metadata lines (builder rows): one rule shared with the triage module ──
+const META_R2 = [
+  "__Timestamps__: 00:10 \u2013 00:45",
+  "Meeting timestamp (00:10)",
+  "Due date - not stated",
+  "Assigned to: (unassigned)",
+  "\u2022 Timing \u2013 within two weeks",
+  "*Responsible party*: Not stated.",
+];
+META_R2.forEach((line, i) => {
+  test(`R2-H${i + 1} metadata line is never copied as an action item: ${JSON.stringify(line)}`, () => {
+    expect(aiM.actionRecordsFor("m2", [{ id: `q${i}`, meetingId: "m2", state: "proposed", title: line, evidence: line, assignee: null }], "Owner").length).toBe(0);
+  });
+});
+const ACTION_R2 = [
+  "Owner: Robin to book the harbor review (00:10)",
+  "Deadline: ship the beta by Friday",
+  "Timeline review with finance (00:10)",
+  "Send the revised deck - before Friday",
+  "Discussion of the timestamp format with the vendor (00:20)",
+];
+ACTION_R2.forEach((line, i) => {
+  test(`R2-H${i + 7} a real action item that looks like metadata IS copied: ${JSON.stringify(line)}`, () => {
+    expect(aiM.actionRecordsFor("m2", [{ id: `k${i}`, meetingId: "m2", state: "proposed", title: line, evidence: line, assignee: null }], "Owner").length).toBe(1);
+  });
+});
+test("R2-H12 the triage split itself is UNCHANGED (changing it is an existing-behaviour change needing the owner)", async () => {
+  const tri = await import(`${SRC}/proposals/meeting-triage.ts`);
+  expect(tri.splitActionItems("- Send the deck to finance (00:10)\n- Discussion timestamp: (00:10-00:40)\n- Timestamp - 00:12").items).toEqual([
+    "Send the deck to finance",
+    "Discussion timestamp: (00:10-00:40)",
+    "Timestamp - 00:12",
+  ]);
+});
