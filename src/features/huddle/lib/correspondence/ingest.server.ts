@@ -95,6 +95,8 @@ function runIngestOnly(cfg: ReturnType<typeof getFeedsConfig>): Promise<PassResu
           const r = await readFeed(c, "sent");
           return r.ok ? { ok: true, etag: r.etag ?? "", path: c.sent.path, records: r.snapshot.records } : { ok: false, reason: r.reason };
         },
+        // 2026-12-01: Teams attachments + links -> the Trinnex Library's "From Teams" list (non-fatal in the pass).
+        saveTeamsLinks: async (owner, messages) => (await import("../trinnex/library.server")).saveTeamsLinks(owner, messages),
         processors: cfg.correspondence.bell || cfg.correspondence.proposals ? await processorsForPass() : [],
         now: () => Date.now(),
         log: (line) => console.log(line),

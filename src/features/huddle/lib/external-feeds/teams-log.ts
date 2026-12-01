@@ -25,6 +25,7 @@
 
 import { htmlToText, parseUtcMs, type OneDriveFeedsConfig } from "./onedrive-feed";
 import type { TeamsMessage } from "../correspondence/source-item";
+import { extractTeamsLinks } from "./teams-links";
 
 export type TeamsSkipReason =
   | "not_json_line"
@@ -322,6 +323,8 @@ export function parseTeamsLog(
       const mf = Array.isArray(m.mentions) ? mentionFacts(m.mentions, rawBodyOf(m)) : undefined;
       const mentionedUserIds = mf?.ids;
       const lineOwnerId = str(rec.ownerUserId).toLowerCase();
+      // 2026-12-01: attachments + body links for the Trinnex Library (teams-links.ts). Never part of `text` or the hash.
+      const links = extractTeamsLinks(m);
       const key = `${chatId}\u0000${messageId}`;
       if (byKey.has(key)) {
         out.duplicates++;
@@ -345,6 +348,7 @@ export function parseTeamsLog(
         // Whether the owner is among the mentioned: known only when both the mention list and an owner id are.
         ...(mentionedUserIds && lineOwners.size ? { mentionsOwner: mentionedUserIds.some((id) => lineOwners.has(id)) } : {}),
         ...(lineOwnerId ? { ownerUserId: lineOwnerId } : {}),
+        ...(links.length ? { links } : {}),
       });
     }
   }

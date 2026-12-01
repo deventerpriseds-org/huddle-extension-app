@@ -1,0 +1,253 @@
+// WHAT:       Offline tests for Teams links + attachments -> Trinnex Library (owner option A, 2026-12-01): the pure
+//             extractor (external-feeds/teams-links.ts), its wiring into the Teams log parser, the stored row shape,
+//             the batched upsert SQL, the per-URL de-dupe and the Library's label/search helpers.
+// WHY:        Owner: "I need all links and attachments from the teams chat file to be available in the trinnex library
+//             view". The parser used to drop attachments and turn every URL into "[link]".
+// SUPERSEDES: nothing.  SUPERSEDED-BY: nothing -- current.
+// EVIDENCE:   .claude/actions.md ACT:teams-links-to-library.
+// Run: bun test scripts/teams-links.test.ts
+import { describe, expect, test } from "bun:test";
+import { MAX_LINKS_PER_MESSAGE, cleanUrl, extractTeamsLinks, looksLikeFile } from "../src/features/huddle/lib/external-feeds/teams-links";
+import { parseTeamsLog } from "../src/features/huddle/lib/external-feeds/teams-log";
+import { teamsSourceItem, type TeamsMessage } from "../src/features/huddle/lib/correspondence/source-item";
+import { dedupeTeamsLinks, saveTeamsLinks, teamsLinkRows, type TeamsLinkRow } from "../src/features/huddle/lib/trinnex/library.server";
+import { teamsLinkLabel, teamsLinkMatches } from "../src/features/huddle/lib/trinnex/library-core";
+
+const html = (content: string, extra: Record<string, unknown> = {}) => ({ body: { contentType: "html", content }, ...extra });
+
+describe("extractTeamsLinks", () => {
+  test("TL1 a shared file (attachment contentType reference) is a file with its name", () => {
+    expect(extractTeamsLinks(html("", { attachments: [{ contentType: "reference", contentUrl: "https://contoso.example/sites/x/Shared%20Documents/Q3.pptx", name: "Q3.pptx" }] }))).toEqual([
+      { url: "https://contoso.example/sites/x/Shared%20Documents/Q3.pptx", kind: "file", name: "Q3.pptx" },
+    ]);
+  });
+
+  test("TL2 a quoted reply (messageReference), a card without contentUrl and a non-http URL are skipped", () => {
+    const m = html("", {
+      attachments: [
+        { contentType: "messageReference", contentUrl: "https://teams.example/quoted", content: "{}" },
+        { contentType: "application/vnd.microsoft.card.adaptive", content: "{\"body\":[]}" },
+        { contentType: "reference", contentUrl: "javascript:alert(1)", name: "x" },
+        { contentType: "reference", contentUrl: "file:///etc/passwd", name: "y" },
+        null,
+        "junk",
+      ],
+    });
+    expect(extractTeamsLinks(m)).toEqual([]);
+  });
+
+  test("TL3 an <a href> keeps its visible text as the name, with &amp; decoded in the URL", () => {
+    expect(extractTeamsLinks(html('see <a href="https://example.com/doc?a=1&amp;b=2" title="x">the spec</a> please'))).toEqual([
+      { url: "https://example.com/doc?a=1&b=2", kind: "link", name: "the spec" },
+    ]);
+  });
+
+  test("TL4 an anchor whose text IS the URL gets no name; single-quoted href works", () => {
+    expect(extractTeamsLinks(html("<a href='https://example.com/x'>https://example.com/x</a>"))).toEqual([{ url: "https://example.com/x", kind: "link", name: null }]);
+  });
+
+  test("TL5 links inside quoted history (<blockquote>) belong to the earlier message and are skipped", () => {
+    const got = extractTeamsLinks(html('<blockquote>old <a href="https://old.example/a">a</a> https://old.example/b</blockquote><p>new https://new.example/c.</p>'));
+    expect(got).toEqual([{ url: "https://new.example/c", kind: "link", name: null }]);
+  });
+
+  test("TL6 bare URLs: trailing sentence punctuation trimmed; plain-text body too", () => {
+    expect(extractTeamsLinks(html("<p>go to https://example.com/page), then (https://example.com/two!</p>")).map((l) => l.url)).toEqual([
+      "https://example.com/page",
+      "https://example.com/two",
+    ]);
+    expect(extractTeamsLinks({ body: "plain https://example.com/p?x=1, ok" })).toEqual([{ url: "https://example.com/p?x=1", kind: "link", name: null }]);
+    expect(extractTeamsLinks({ body: { contentType: "text", content: "t http://example.com/q" } })).toEqual([{ url: "http://example.com/q", kind: "link", name: null }]);
+  });
+
+  test("TL7 the same URL as an attachment and a body link is ONE row, the attachment (file) wins", () => {
+    const u = "https://contoso.example/sites/x/Plan.docx";
+    const got = extractTeamsLinks(html(`<a href="${u}">Plan</a> ${u}`, { attachments: [{ contentType: "reference", contentUrl: u, name: "Plan.docx" }] }));
+    expect(got).toEqual([{ url: u, kind: "file", name: "Plan.docx" }]);
+  });
+
+  test("TL8 Office/PDF body links and SharePoint share links count as files; web pages as links", () => {
+    expect(looksLikeFile("https://x.example/a/report.PDF")).toBe(true);
+    expect(looksLikeFile("https://tenant.sharepoint.com/:w:/r/sites/a/Doc.aspx?d=1")).toBe(true);
+    expect(looksLikeFile("https://tenant.sharepoint.com/:x:/g/personal/abc")).toBe(true);
+    expect(looksLikeFile("https://www.example.com/pricing")).toBe(false);
+    expect(looksLikeFile("https://www.example.com/pdf-guide")).toBe(false);
+  });
+
+  test("TL9 a link dump is capped per message", () => {
+    const body = Array.from({ length: 40 }, (_, i) => `https://example.com/p${i}`).join(" ");
+    expect(extractTeamsLinks({ body }).length).toBe(MAX_LINKS_PER_MESSAGE);
+  });
+
+  test("TL10 mailto/tel/teams-internal hrefs without http(s), hostedContents images and emoji are not links", () => {
+    expect(
+      extractTeamsLinks(html('<a href="mailto:a@b.example">mail</a><img src="../hostedContents/abc/$value"><emoji alt="x"></emoji><at id="0">Pat</at>')),
+    ).toEqual([]);
+    expect(cleanUrl("https://ok.example/a b")).toBeNull();
+    expect(cleanUrl(`https://ok.example/${"a".repeat(3000)}`)).toBeNull();
+  });
+
+  test("TL11 a message with no body and no attachments yields nothing", () => {
+    expect(extractTeamsLinks({})).toEqual([]);
+    expect(extractTeamsLinks({ body: null, attachments: "x" })).toEqual([]);
+  });
+});
+
+const CFG = { synthetic: false, subjectPrefix: "", notBeforeUtc: undefined, teams: { source: "teams", ownerSenderIds: ["owner-1"] } } as never;
+const line = (messages: unknown[]) => JSON.stringify({ source: "teams", synthetic: false, chatId: "19:c1@thread.example", chatName: "Project chat", capturedUtc: "2026-11-20T23:00:00Z", messages });
+
+describe("parseTeamsLog wiring", () => {
+  const msg = {
+    id: "m1",
+    createdDateTime: "2026-11-20T14:00:00Z",
+    body: { contentType: "html", content: '<p>Is <a href="https://example.com/spec">the spec</a> final?</p><attachment id="a1"></attachment>' },
+    from: { user: { id: "user-2", displayName: "Pat Example" } },
+    webUrl: "https://teams.example/l/message/1",
+    attachments: [{ id: "a1", contentType: "reference", contentUrl: "https://contoso.example/Q3.xlsx", name: "Q3.xlsx" }],
+  };
+
+  test("TW1 a parsed message carries its links; the TEXT keeps the [link] rule unchanged", () => {
+    const p = parseTeamsLog(line([msg]), CFG);
+    expect(p.messages.length).toBe(1);
+    expect(p.messages[0].links).toEqual([
+      { url: "https://contoso.example/Q3.xlsx", kind: "file", name: "Q3.xlsx" },
+      { url: "https://example.com/spec", kind: "link", name: "the spec" },
+    ]);
+    expect(p.messages[0].text).not.toContain("https://");
+  });
+
+  test("TW2 a file-only reply (no text) is still kept, with its attachment", () => {
+    const p = parseTeamsLog(line([{ ...msg, body: { contentType: "html", content: '<attachment id="a1"></attachment>' } }]), CFG);
+    expect(p.messages.length).toBe(1);
+    expect(p.messages[0].links?.[0].kind).toBe("file");
+  });
+
+  test("TW3 a message without links has NO links key (stored shape unchanged for those)", () => {
+    const p = parseTeamsLog(line([{ ...msg, body: { contentType: "text", content: "hello" }, attachments: [] }]), CFG);
+    expect("links" in p.messages[0]).toBe(false);
+  });
+
+  test("TW4 links never touch the ledger content hash or the stored content (nothing re-processes)", () => {
+    const p = parseTeamsLog(line([msg]), CFG);
+    const withL = teamsSourceItem(p.messages[0], { path: "/x" });
+    const { links: _drop, ...bare } = p.messages[0];
+    const without = teamsSourceItem(bare as TeamsMessage, { path: "/x" });
+    expect(withL.contentHash).toBe(without.contentHash);
+    expect(JSON.stringify(withL.content)).toBe(JSON.stringify(without.content));
+    expect(JSON.stringify(withL.content)).not.toContain("Q3.xlsx");
+  });
+});
+
+const M = (over: Partial<TeamsMessage>): TeamsMessage => ({
+  chatId: "19:c1",
+  messageId: "m1",
+  at: "2026-11-20T14:00:00.000Z",
+  senderId: "u2",
+  senderName: "Pat Example",
+  senderIsApp: false,
+  fromOwner: false,
+  text: "x",
+  chatName: "Project chat",
+  webUrl: "https://teams.example/m1",
+  ...over,
+});
+
+describe("storage", () => {
+  test("TS1 one row per link per message, in INSERT column order, owner lower-cased", () => {
+    const rows = teamsLinkRows("Dev@EnterpriseDS.io", [
+      M({ links: [{ url: "https://a.example/1.pdf", kind: "file", name: "1.pdf" }, { url: "https://a.example/p", kind: "link", name: null }] }),
+      M({ messageId: "m2", links: undefined }),
+    ]);
+    expect(rows).toEqual([
+      ["dev@enterpriseds.io", "19:c1", "m1", "https://a.example/1.pdf", "file", "1.pdf", "Project chat", "Pat Example", false, "https://teams.example/m1", "2026-11-20T14:00:00.000Z"],
+      ["dev@enterpriseds.io", "19:c1", "m1", "https://a.example/p", "link", null, "Project chat", "Pat Example", false, "https://teams.example/m1", "2026-11-20T14:00:00.000Z"],
+    ]);
+  });
+
+  test("TS2 saveTeamsLinks: idempotent upsert, batched under the parameter limit, numbered placeholders line up", async () => {
+    const calls: { sql: string; params: unknown[] }[] = [];
+    const pool = { query: async (sql: string, params: unknown[]) => (calls.push({ sql, params }), { rowCount: params.length / 11, rows: [] }) };
+    const msgs = Array.from({ length: 450 }, (_, i) => M({ messageId: `m${i}`, links: [{ url: `https://a.example/${i}`, kind: "link", name: null }] }));
+    const n = await saveTeamsLinks("o@x.example", msgs, pool as never);
+    expect(n).toBe(450);
+    expect(calls.length).toBe(2);
+    expect(calls[0].params.length).toBe(400 * 11);
+    expect(calls[1].params.length).toBe(50 * 11);
+    expect(calls[0].sql).toContain("ON CONFLICT (owner_email, chat_id, message_id, url) DO UPDATE");
+    const maxPh = Math.max(...[...calls[1].sql.matchAll(/\$(\d+)/g)].map((m) => Number(m[1])));
+    expect(maxPh).toBe(calls[1].params.length);
+    expect(await saveTeamsLinks("o@x.example", [M({})], pool as never)).toBe(0);
+    expect(calls.length).toBe(2);
+  });
+
+  test("TS3 the Library list is one row per URL (newest share wins), newest first, capped", () => {
+    const r = (url: string, sentAt: string, chatName: string): TeamsLinkRow => ({ url, kind: "link", name: null, chatName, senderName: null, fromOwner: null, messageUrl: null, sentAt });
+    const got = dedupeTeamsLinks([r("u1", "2026-11-10T00:00:00Z", "old"), r("u2", "2026-11-12T00:00:00Z", "b"), r("u1", "2026-11-15T00:00:00Z", "new")]);
+    expect(got.map((x) => [x.url, x.chatName])).toEqual([["u1", "new"], ["u2", "b"]]);
+    expect(dedupeTeamsLinks([r("a", "1", ""), r("b", "2", "")], 1).length).toBe(1);
+  });
+});
+
+describe("Library helpers", () => {
+  test("TU1 label: the name when given, else host + decoded last segment, else host", () => {
+    expect(teamsLinkLabel("https://x.example/a", "Spec")).toBe("Spec");
+    expect(teamsLinkLabel("https://x.example/sites/Shared%20Docs/Q3%20plan.docx", null)).toBe("x.example · Q3 plan.docx");
+    expect(teamsLinkLabel("https://x.example/", "  ")).toBe("x.example");
+    expect(teamsLinkLabel("https://x.example/bad%E0%A4%A", null)).toBe("x.example · bad%E0%A4%A");
+  });
+
+  test("TU2 search matches label, URL, chat and sender, case-insensitive", () => {
+    const row = { url: "https://x.example/Q3.xlsx", name: "Budget", chatName: "Finance chat", senderName: "Pat Example" };
+    for (const q of ["", "budget", "Q3.XLSX", "finance", "pat"]) expect(teamsLinkMatches(row, q)).toBe(true);
+    expect(teamsLinkMatches(row, "nothing")).toBe(false);
+  });
+});
+
+import { binTeamsLinks, matchCategoryWords, suggestCategory as suggest, teamsBinSignal } from "../src/features/huddle/lib/trinnex/library-core";
+
+describe("router-like grouper (binTeamsLinks)", () => {
+  const L = (url: string, chatName: string | null = null, name: string | null = null, override: string | null = null) => ({ url, name, chatName, override });
+
+  test("TB1 the owner's own Move-to always wins over every automatic signal", () => {
+    const [r] = binTeamsLinks([L("https://x.example/q3-budget.xlsx", "c", null, "Board pack")], ["Finance"]);
+    expect([r.category, r.binnedBy]).toEqual(["Board pack", "owner"]);
+  });
+
+  test("TB2 a roster category's words in the SharePoint site/folder path bin it (noise segments ignored)", () => {
+    const url = "https://t.sharepoint.com/:w:/r/sites/Apollo/Shared%20Documents/Plan.docx";
+    expect(teamsBinSignal({ url, name: null, chatName: null }).trim()).toBe("Apollo Plan.docx");
+    const [r] = binTeamsLinks([L(url)], ["Project Apollo", "General"]);
+    expect([r.category, r.binnedBy]).toEqual(["Project Apollo", "words"]);
+  });
+
+  test("TB3 no roster match: a topic hint opens a NEW bin; nothing at all -> General", () => {
+    const got = binTeamsLinks([L("https://x.example/files/vendor-contract.pdf"), L("https://x.example/a")], ["General"]);
+    expect(got.map((r) => [r.category, r.binnedBy])).toEqual([["Vendors", "hint"], ["General", "general"]]);
+  });
+
+  test("TB4 chat affinity: an unbinned item joins its chat's most common bin; other chats are not touched", () => {
+    const got = binTeamsLinks(
+      [L("https://x.example/budget.xlsx", "Ops"), L("https://x.example/forecast.xlsx", "Ops"), L("https://x.example/zz", "Ops"), L("https://x.example/yy", "Other")],
+      [],
+    );
+    expect(got.map((r) => [r.category, r.binnedBy])).toEqual([["Finance", "hint"], ["Finance", "hint"], ["Finance", "chat"], ["General", "general"]]);
+  });
+
+  test("TB4b ONE hinted item is not enough to pull its whole chat into a bin", () => {
+    const got = binTeamsLinks([L("https://x.example/budget.xlsx", "Pat"), L("https://x.example/zz", "Pat"), L("https://x.example/yy", "Pat")], []);
+    expect(got.map((r) => r.binnedBy)).toEqual(["hint", "general", "general"]);
+  });
+
+  test("TB5 DYNAMIC: a category the owner adds re-bins on the next load with no code change", () => {
+    const rows = [L("https://x.example/apollo-kickoff.pptx")];
+    expect(binTeamsLinks(rows, ["General"])[0].category).toBe("General");
+    expect(binTeamsLinks(rows, ["General", "Apollo"])[0].category).toBe("Apollo");
+  });
+
+  test("TB6 the split-out word matcher is the SAME rule suggestCategory uses for uploads", () => {
+    expect(matchCategoryWords("Q3 Vendor renewals.docx", ["Vendors", "Finance"])).toBe("Vendors");
+    expect(matchCategoryWords("misc.docx", ["Vendors"])).toBeNull();
+    expect(suggest("Q3 Vendor renewals.docx", ["Vendors", "Finance"])).toBe("Vendors");
+    expect(suggest("misc.docx", ["Vendors"])).toBe("General");
+  });
+});

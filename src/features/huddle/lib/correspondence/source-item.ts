@@ -139,6 +139,20 @@ export interface TeamsMessage {
   chatWideMention?: boolean;
   /** See TeamsContent.groupMentionOnly. */
   groupMentionOnly?: boolean;
+  /** 2026-12-01 (owner: "all links and attachments from the teams chat file ... in the trinnex library view"): the
+   *  message's attachments and the links in its body, kept for the Trinnex Library's "From Teams" list. NOT stored in
+   *  the ledger content and NOT part of the content hash, so adding it re-processes nothing. Absent = none found. */
+  links?: TeamsLink[];
+}
+
+/** One link or attachment found in a Teams message (external-feeds/teams-links.ts extractTeamsLinks). */
+export interface TeamsLink {
+  /** http(s) only. */
+  url: string;
+  /** "file" = a message attachment (or a body link to an Office/PDF file); "link" = any other web link. */
+  kind: "file" | "link";
+  /** The attachment's file name, or the link's visible text when it differs from the URL; else null. */
+  name: string | null;
 }
 
 export interface SourceItem {
