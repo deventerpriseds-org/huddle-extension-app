@@ -21,7 +21,11 @@ export const SEARCH_TRINNEX_TOOL = {
     "passages: cite every claim with its title, date, and speaker + time or page. If it returns status 'miss', say " +
     "exactly that you couldn't find it in the Trinnex material and state no fact. If it returns 'unavailable', say " +
     "Trinnex memory is unavailable right now and do not answer from general knowledge or personal memory. If it " +
-    "returns 'ambiguous', ask the owner which one they mean.",
+    "returns 'ambiguous', ask the owner which one they mean. " +
+    // Memory v2 (AC-W45, W48), additive: facts and non-speech records.
+    "It may also return 'facts' (a category, subject, predicate and object); cite each fact by its citation the same " +
+    "way. A result with 'citeAs' (a meeting digest or its action items) is not anyone's words: cite it by its citeAs " +
+    "text and time, never as something a speaker said. A speaker shown as 'Name (Speaker 2)' is the named person.",
   parameters: {
     type: "object",
     additionalProperties: false,

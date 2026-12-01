@@ -621,6 +621,9 @@ export interface LiveSources {
   removingSince: Map<string, number>;
   /** False when the owner's email aliases could not be resolved, so a meeting's absence is NOT proof it is gone. */
   meetingsChecked: boolean;
+  /** Memory v2 (Q3 relabel, AC-W16): each LIVE source's CURRENT speaker map (original label -> person), read in the
+   *  same statement, so search shows a re-mapped speaker without re-ingesting anything. */
+  speakerMaps?: Map<string, Record<string, string>>;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -663,12 +666,12 @@ export async function liveTrinnexSources(ownerEmail: string, keys: string[]): Pr
   const params: unknown[] = [owner];
   if (uploads.length) {
     params.push(uploads);
-    parts.push(`SELECT 'trinnex:upload:' || id::text AS k, status, updated_at FROM trinnex.library_items
+    parts.push(`SELECT 'trinnex:upload:' || id::text AS k, status, updated_at, speaker_map FROM trinnex.library_items
                  WHERE id = ANY($${params.length}::uuid[]) AND lower(owner_email) = $1`);
   }
   if (meetings.length) {
     params.push(meetings, owners);
-    parts.push(`SELECT 'trinnex:meeting:' || meeting_id AS k, 'live'::text AS status, updated_at FROM chat.fireflies_meetings
+    parts.push(`SELECT 'trinnex:meeting:' || meeting_id AS k, 'live'::text AS status, updated_at, speaker_map FROM chat.fireflies_meetings
                  WHERE meeting_id = ANY($${params.length - 1}::text[]) AND lower(owner_email) = ANY($${params.length}::text[])
                    AND $1::text IS NOT NULL`);
   }
@@ -677,14 +680,23 @@ export async function liveTrinnexSources(ownerEmail: string, keys: string[]): Pr
   return out;
 }
 
-export type LiveRow = { k: string; status: string; updated_at: Date | string | null };
+export type LiveRow = { k: string; status: string; updated_at: Date | string | null; speaker_map?: unknown };
 /** Pure: a returned row is live unless its status is a removal state (then it records when it stopped being live). */
 export function classifyLiveRows(rows: LiveRow[], out: LiveSources, nowMs = Date.now()): LiveSources {
   for (const row of rows) {
     if ((REMOVAL_STATUSES as readonly string[]).includes(row.status)) {
       const t = row.updated_at ? new Date(row.updated_at).getTime() : nowMs;
       out.removingSince.set(row.k, Number.isFinite(t) ? t : nowMs);
-    } else out.live.add(row.k);
+    } else {
+      out.live.add(row.k);
+      // Memory v2: the live source's CURRENT speaker map (own string entries only; anything else is ignored).
+      const m = row.speaker_map;
+      if (m && typeof m === "object" && !Array.isArray(m)) {
+        const clean: Record<string, string> = Object.create(null);
+        for (const [k, v] of Object.entries(m as Record<string, unknown>)) if (typeof v === "string" && v.trim()) clean[k] = v.trim();
+        (out.speakerMaps ??= new Map()).set(row.k, clean);
+      }
+    }
   }
   return out;
 }

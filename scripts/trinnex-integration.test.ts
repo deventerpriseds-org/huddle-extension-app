@@ -38,6 +38,7 @@ type Row = { id: string; text: string; source: string; metadata: Record<string, 
 let rows: Row[] = [];
 let queries: Array<{ sql: string; params: unknown[] }> = [];
 let seq = 0;
+const facts: Array<{ id: string; agentId: string; subject: string; predicate: string; object: string; chunkId: string }> = [];
 const fakePool = {
   query: async (sql: string, params: unknown[] = []) => {
     queries.push({ sql, params });
@@ -47,8 +48,30 @@ const fakePool = {
       rows.push(r);
       return { rows: [{ id: r.id }] };
     }
-    if (/INSERT INTO rag_triples/.test(sql)) return { rows: [{ id: `f-${++seq}` }] };
+    if (/INSERT INTO rag_triples/.test(sql)) {
+      const id = `f-${++seq}`;
+      facts.push({ id, agentId: String(params[1]), subject: String(params[2]), predicate: String(params[3]), object: String(params[4]), chunkId: String(params[6]) });
+      return { rows: [{ id }] };
+    }
     if (/DELETE FROM/.test(sql)) return { rows: [] };
+    // Memory v2 fact search (memory.server searchTrinnexFacts): join each fact to its passage, owner-scoped twice.
+    if (/FROM rag_triples t JOIN rag_chunks c/.test(sql)) {
+      const words = String(params[1]).toLowerCase().split(" or ");
+      const src = /c\.source = ANY\(\$(\d+)::text\[\]\)/.exec(sql);
+      const spk = /lower\(c\.metadata->>'speaker'\) = lower\(\$(\d+)\)/.exec(sql);
+      const out = [];
+      for (const f of facts) {
+        const c = rows.find((r) => r.id === f.chunkId);
+        if (!c || f.agentId !== `${c.source}|${params[2]}`) continue;
+        if (String(c.metadata.owner_email ?? "").toLowerCase() !== params[0]) continue;
+        if (src && !(params[Number(src[1]) - 1] as string[]).includes(c.source)) continue;
+        if (spk && String(c.metadata.speaker ?? "").toLowerCase() !== String(params[Number(spk[1]) - 1]).toLowerCase()) continue;
+        const hay = `${f.subject} ${f.predicate} ${f.object}`.toLowerCase();
+        if (!words.some((w) => hay.includes(w))) continue;
+        out.push({ subject: f.subject, predicate: f.predicate, object: f.object, source: c.source, text: c.text, metadata: c.metadata });
+      }
+      return { rows: out };
+    }
     if (sql.includes("LIKE 'trinnex:%'")) {
       const m = /owner_email'\) = \$(\d+)/.exec(sql);
       const owner = m ? String(params[Number(m[1]) - 1]) : null;

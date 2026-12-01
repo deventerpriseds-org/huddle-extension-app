@@ -370,3 +370,169 @@ t("SPELL table covers S-1..S-30 except S-24 (action items) and S-30 (golden W1)"
 afterEach(() => {
   setSystemTime();
 });
+
+// ── H. Retrieval reads the facts (chunk 2) ──────────────────────────────────────────────────────────
+const lib = await import(`${SRC}/trinnex/library.server.ts`);
+const SRC_M1 = "trinnex:meeting:ff-v2-m1";
+const SRC_M2 = "trinnex:meeting:ff-v2-m2";
+const passageRow = (source: string, text: string, md: Record<string, unknown>) => ({
+  id: `c-${source}-${md.at}`,
+  scope: "global",
+  agent_id: null,
+  text,
+  source,
+  created_at: new Date(),
+  author_agent_ids: [],
+  score: 0.9,
+  metadata: { owner_email: OWNER, title: "Test-Planning sync", date: MEETING_DATE, kind: "transcript", sourceId: source.split(":")[2], ...md },
+});
+const factRow = (source: string, subject: string, predicate: string, object: string, text: string, md: Record<string, unknown>) => ({
+  subject,
+  predicate,
+  object,
+  source,
+  text,
+  metadata: { owner_email: OWNER, title: "Test-Planning sync", date: MEETING_DATE, kind: "transcript", sourceId: source.split(":")[2], ...md },
+});
+let passages: any[] = [];
+let factHits: any[] = [];
+let liveMaps: Map<string, Record<string, string>> | undefined;
+let liveSet: Set<string> | null = null;
+let liveLookups: string[][] = [];
+const searchDeps = () => ({
+  ...baseDeps(),
+  liveSources: async (_o: string, keys: string[]) => {
+    liveLookups.push(keys);
+    return { live: liveSet ?? new Set(keys), removingSince: new Map(), meetingsChecked: true, speakerMaps: liveMaps };
+  },
+});
+const factSql = () => calls.find((c) => /FROM rag_triples t JOIN rag_chunks c/.test(c.sql));
+const prepSearch = () => {
+  passages = [];
+  factHits = [];
+  liveMaps = undefined;
+  liveSet = null;
+  liveLookups = [];
+  rowsFor = (sql) => (/FROM rag_triples t JOIN rag_chunks c/.test(sql) ? factHits : /ORDER BY embedding/.test(sql) ? passages : []);
+  mem.__setTrinnexDepsForTest(searchDeps());
+};
+
+const LEE_TEXT = "Lee prefers line charts over pie charts for the monthly pack.";
+t("W45 a stored preference fact is returned with a citation whose quote is verbatim from its passage", async () => {
+  prepSearch();
+  factHits = [factRow(SRC_M1, "Lee", "person_preference: prefers", "line charts", LEE_TEXT, { speaker: "Speaker 1", speaker_label: "Speaker 1", at: "00:10" })];
+  const r: any = await mem.searchTrinnex({ query: "what chart type does Lee prefer?" }, OWNER);
+  expect(r.status).toBe("ok");
+  expect(r.results).toEqual([]); // passages unchanged (none matched here)
+  expect(r.facts.length).toBe(1);
+  const f = r.facts[0];
+  expect(f).toMatchObject({ category: "person_preference", subject: "Lee", predicate: "prefers", object: "line charts" });
+  expect(f.citation).toMatchObject({ title: "Test-Planning sync", date: MEETING_DATE, at: "00:10", sourceId: "ff-v2-m1" });
+  expect(LEE_TEXT.includes(f.citation.quote)).toBe(true);
+  // owner scope twice + no digest/action evidence (AC-C7, AC-W23)
+  const sql = factSql()!;
+  expect(sql.params![0]).toBe(OWNER);
+  expect(sql.params![2]).toBe(mem.trinnexOwnerTag(OWNER));
+  expect(sql.sql).toContain("t.agent_id = c.source || '|' || $3");
+  expect(sql.sql).toContain("lower(c.metadata->>'owner_email') = $1");
+  expect(sql.params![3]).toEqual(["digest", "action_item"]);
+  expect(String(sql.params![1])).toBe("chart OR type OR lee OR prefer");
+  expect(liveLookups.length).toBe(1); // still ONE live lookup per search
+});
+
+t("W46 a fact whose source is not live never answers; with nothing else it is an honest miss", async () => {
+  prepSearch();
+  factHits = [factRow(SRC_M1, "Lee", "person_preference: prefers", "line charts", LEE_TEXT, { speaker: "Speaker 1", speaker_label: "Speaker 1", at: "00:10" })];
+  liveSet = new Set(); // deleted / removed
+  const r: any = await mem.searchTrinnex({ query: "Lee chart" }, OWNER);
+  expect(r.status).toBe("miss");
+  expect(r.message).toBe((await import(`${SRC}/trinnex/search.ts`)).TRINNEX_MISS_TEXT);
+});
+
+t("W47 a speaker filter narrows facts to that speaker's passages; owner scope always applies", async () => {
+  prepSearch();
+  rowsFor = (sql) =>
+    /FROM rag_triples t JOIN rag_chunks c/.test(sql)
+      ? factHits
+      : /ORDER BY embedding/.test(sql)
+        ? passages
+        : /SELECT source, metadata FROM rag_chunks/.test(sql)
+          ? [{ source: SRC_M1, metadata: { owner_email: OWNER, title: "Test-Planning sync", date: MEETING_DATE, speaker: "Pat Example" } }]
+          : [];
+  await mem.searchTrinnex({ query: "vendor follow-up", speaker: "Pat" }, OWNER);
+  const sql = factSql()!;
+  expect(sql.sql).toContain("lower(c.metadata->>'speaker') = lower(");
+  expect(sql.params).toContain("Pat Example");
+  expect(sql.sql).toContain("c.source = ANY(");
+  // no owner -> no query at all
+  calls = [];
+  const r: any = await mem.searchTrinnex({ query: "vendor" }, "  ");
+  expect(r.status).toBe("unavailable");
+  expect(calls.length).toBe(0);
+});
+
+t("W16 a re-map shows the new name with the label kept, makes 0 model calls, and clearing it shows the label", async () => {
+  prepSearch();
+  passages = [passageRow(SRC_M1, "I prefer stacked bars for the board pack.", { speaker: "Speaker 2", speaker_label: "Speaker 2", at: "01:05" })];
+  factHits = [factRow(SRC_M1, "Speaker 2", "person_preference: prefers", "stacked bars", "I prefer stacked bars for the board pack.", { speaker: "Speaker 2", speaker_label: "Speaker 2", at: "01:05" })];
+  const ask = async () => (await mem.searchTrinnex({ query: "stacked bars preference" }, OWNER)) as any;
+  liveMaps = new Map([[SRC_M1, { "Speaker 2": "Pat Example" }]]);
+  let r = await ask();
+  expect(r.results[0]).toMatchObject({ speaker: "Pat Example", speakerLabel: "Speaker 2" });
+  expect(r.facts[0].subject).toBe("Pat Example (Speaker 2)");
+  expect(r.facts[0].citation.speaker).toBe("Pat Example");
+  liveMaps = new Map([[SRC_M1, { "Speaker 2": "Lee Sample" }]]);
+  r = await ask();
+  expect(r.results[0].speaker).toBe("Lee Sample");
+  expect(r.facts[0].subject).toBe("Lee Sample (Speaker 2)");
+  liveMaps = new Map([[SRC_M1, {}]]);
+  r = await ask();
+  expect(r.results[0].speaker).toBe("Speaker 2");
+  expect(r.results[0].speakerLabel).toBeUndefined();
+  expect(r.facts[0].subject).toBe("Speaker 2");
+  expect(extractCalls.length).toBe(0); // the relabel path makes no extraction call (AC-W53)
+});
+
+t("W17 two meetings' unmapped Speaker 2 stay two facts, each citing its own meeting", async () => {
+  prepSearch();
+  factHits = [
+    factRow(SRC_M1, "Speaker 2", "person_preference: prefers", "stacked bars", "I prefer stacked bars.", { speaker: "Speaker 2", speaker_label: "Speaker 2", at: "01:05" }),
+    factRow(SRC_M2, "Speaker 2", "person_preference: prefers", "area charts", "I prefer area charts.", { speaker: "Speaker 2", speaker_label: "Speaker 2", at: "04:00", title: "Test-Other sync" }),
+  ];
+  const r: any = await mem.searchTrinnex({ query: "what does Speaker 2 prefer" }, OWNER);
+  expect(r.facts.map((f: any) => f.citation.sourceId)).toEqual(["ff-v2-m1", "ff-v2-m2"]);
+  expect(new Set(r.facts.map((f: any) => f.citation.title)).size).toBe(2);
+});
+
+t("W48 a digest record is cited as 'Digest of <meeting>' with its time, never as a speaker's words", () => {
+  const c = mem.citationFor({ text: "Summary\n- We chose option B (12:04)", metadata: { kind: "digest", title: "Test-Planning sync", speaker: null, at: "12:04" } }, { "Speaker 2": "Pat Example" });
+  expect(c.citeAs).toBe("Digest of Test-Planning sync");
+  expect(c.speaker).toBeNull();
+  const a = mem.citationFor({ text: "Send the revised deck. Owner: Pat", metadata: { kind: "action_item", title: "Test-Planning sync", speaker: null } }, undefined);
+  expect(a.citeAs).toBe("Action items of Test-Planning sync");
+  expect(a.speaker).toBeNull();
+});
+
+t("H-Q the fact query is OR-joined content words only (no operators reach websearch_to_tsquery)", () => {
+  expect(mem.factQueryText("what chart type does Lee prefer?")).toBe("chart OR type OR lee OR prefer");
+  expect(mem.factQueryText("the and of")).toBeNull();
+  expect(mem.factQueryText('x" OR 1=1 -- ; drop')).toBe("1 OR drop");
+  const long = "x".repeat(2000) + " " + "line charts";
+  expect(long.includes(mem.quoteOf(long, "line charts"))).toBe(true);
+  expect(mem.quoteOf(long, "line charts")).toContain("line charts");
+});
+
+t("H-L the live lookup returns each live source's CURRENT speaker map (strings only); removal rows give none", () => {
+  const out = lib.classifyLiveRows(
+    [
+      { k: SRC_M1, status: "live", updated_at: null, speaker_map: { "Speaker 2": "Pat Example", "Speaker 3": 7, constructor: "Lee Sample" } },
+      { k: "trinnex:upload:u1", status: "removing", updated_at: null, speaker_map: { "Speaker 1": "Lee Sample" } },
+    ],
+    { live: new Set<string>(), removingSince: new Map<string, number>(), meetingsChecked: true },
+  );
+  expect({ ...out.speakerMaps!.get(SRC_M1) }).toEqual({ "Speaker 2": "Pat Example", constructor: "Lee Sample" });
+  expect(out.speakerMaps!.has("trinnex:upload:u1")).toBe(false);
+  const src = readFileSync(`${SRC}/trinnex/library.server.ts`, "utf8");
+  expect(src).toContain("updated_at, speaker_map FROM trinnex.library_items");
+  expect(src).toContain("updated_at, speaker_map FROM chat.fireflies_meetings");
+});
