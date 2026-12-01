@@ -410,3 +410,20 @@ describe("verifier loop 4 regressions", () => {
     expect(extractTeamsLinks(h("<p>https://ok.example/a?b=1&amp;c=2</p>"))[0].url).toBe("https://ok.example/a?b=1&c=2");
   });
 });
+
+// --- Verifier loop 5 (VERIFY-teams-links-5.md) ---------------------------------------------------------------------
+describe("verifier loop 5 regressions", () => {
+  test("Z1 (N1) entities decode in ONE pass on every path: '&#38;#x40;' never becomes '@'", () => {
+    const evil = "https://good.example&#38;#x40;evil.example/";
+    const paths = [
+      { body: { contentType: "html", content: `<a href="${evil}">x</a>` } },
+      { body: { contentType: "html", content: `<p>${evil}</p>` } },
+      { body: evil },
+      { attachments: [{ contentType: "reference", contentUrl: evil, name: "f" }] },
+    ];
+    for (const m of paths) for (const l of extractTeamsLinks(m)) expect(l.url.includes("@")).toBe(false);
+    expect(cleanUrl("https://a.example/?q=&#38;amp;")).toBe("https://a.example/?q=&amp;");
+    expect(cleanUrl("https://a.example/?a=1&amp;b=2")).toBe("https://a.example/?a=1&b=2");
+    expect(cleanUrl("https&#x3a;//a.example/&#x41;")).toBe("https://a.example/A");
+  });
+});
