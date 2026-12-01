@@ -19,6 +19,18 @@ async function openView(page, label) {
     await page.waitForTimeout(400);
     return true;
   }
+  // Phone width: the bottom bar's "Modules" opens a bottom SHEET (ViewSwitcher.tsx -> ModulesSheet).
+  const bottom = page.locator('[aria-label="Primary"] button', { hasText: "Modules" }).first();
+  if ((await bottom.count()) && (await bottom.isVisible().catch(() => false))) {
+    await bottom.click().catch(() => {});
+    const sheet = page.getByRole("dialog").first();
+    if (!(await sheet.waitFor({ state: "visible", timeout: 6000 }).then(() => true).catch(() => false))) return false;
+    const btn = sheet.locator("button", { hasText: label }).first();
+    if (!(await btn.count())) return false;
+    await btn.click().catch(() => {});
+    await page.waitForTimeout(1200);
+    return true;
+  }
   const modules = page.locator('[aria-label="Modules"]').first();
   if (!(await modules.count())) return false;
   await modules.click().catch(() => {});
