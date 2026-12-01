@@ -42,6 +42,7 @@ import {
   processTrinnexFileFn,
   removeTrinnexFileFn,
   retryTrinnexFileFn,
+  setTeamsLinkCategoryFn,
   setTrinnexSpeakersFn,
   uploadTrinnexFileFn,
 } from "../lib/trinnex/library.functions";
@@ -366,7 +367,15 @@ export function TrinnexLibraryView() {
           </div>
         </section>
 
-        {!loading && <TeamsLinksSection rows={data.teamsLinks ?? []} query={query} />}
+        {!loading && (
+          <TeamsLinksSection rows={data.teamsLinks ?? []} query={query} categories={data.categories}
+            onMove={async (url, category) => {
+              if (!caller) return;
+              const r = await setTeamsLinkCategoryFn({ data: { caller, url, category } });
+              toast[r.ok ? "success" : "error"](r.ok ? (category ? `Moved to ${category}` : "Back to automatic") : "Not moved. Try again.");
+              await load();
+            }} />
+        )}
       </div>
 
       <Sheet open={!!open} onOpenChange={(o) => { if (!o) { setOpenId(null); setConfirmRemove(false); } }}>
@@ -426,11 +435,26 @@ export function TrinnexLibraryView() {
  *  the Library's ONE search box. Not searchable by Iris/Eli: only file contents in the library above are. */
 const TEAMS_PAGE = 50;
 type TeamsFilter = "All" | "Files" | "Links";
-function TeamsLinksSection({ rows, query }: { rows: TeamsLinkRow[]; query: string }) {
+function TeamsLinksSection({ rows, query, categories, onMove }: {
+  rows: TeamsLinkRow[];
+  query: string;
+  categories: string[];
+  onMove: (url: string, category: string | null) => Promise<void>;
+}) {
   const [filter, setFilter] = useState<TeamsFilter>("All");
+  const [bin, setBin] = useState("All");
   const [showAll, setShowAll] = useState(false);
   const files = rows.filter((r) => r.kind === "file").length;
-  const shown = rows.filter((r) => (filter === "All" || (filter === "Files") === (r.kind === "file")) && teamsLinkMatches(r, query));
+  // The bins are whatever the grouper produced this load (dynamic): biggest first, General last.
+  const bins = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const r of rows) m.set(r.category ?? "General", (m.get(r.category ?? "General") ?? 0) + 1);
+    return [...m.entries()].sort((a, b) => (a[0] === "General" ? 1 : b[0] === "General" ? -1 : b[1] - a[1]));
+  }, [rows]);
+  const moveTargets = useMemo(() => [...new Set([...categories, ...bins.map(([c]) => c)])].sort((a, b) => a.localeCompare(b)), [categories, bins]);
+  const shown = rows.filter(
+    (r) => (filter === "All" || (filter === "Files") === (r.kind === "file")) && (bin === "All" || (r.category ?? "General") === bin) && teamsLinkMatches(r, query),
+  );
   const visible = showAll ? shown : shown.slice(0, TEAMS_PAGE);
   return (
     <section aria-label="From Teams" className="flex flex-col gap-2">
@@ -444,6 +468,16 @@ function TeamsLinksSection({ rows, query }: { rows: TeamsLinkRow[]; query: strin
             <button key={f} type="button" aria-pressed={filter === f} onClick={() => setFilter(f)}
               className={cn("min-h-8 rounded-full border px-3 text-[12.5px] font-medium", filter === f ? "border-ai/40 bg-ai-soft text-ai" : "border-hairline bg-surface-2 hover:bg-muted")}>
               {f} <span className="tabular-nums text-muted-foreground">{f === "All" ? rows.length : f === "Files" ? files : rows.length - files}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {bins.length > 1 && (
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter Teams items by category">
+          {[["All", rows.length] as [string, number], ...bins].map(([c, n]) => (
+            <button key={c} type="button" aria-pressed={bin === c} onClick={() => setBin(c)}
+              className={cn("min-h-8 rounded-full border px-3 text-[12.5px] font-medium", bin === c ? "border-ai/40 bg-ai-soft text-ai" : "border-hairline bg-surface-2 hover:bg-muted")}>
+              {c} <span className="tabular-nums text-muted-foreground">{n}</span>
             </button>
           ))}
         </div>
@@ -468,9 +502,28 @@ function TeamsLinksSection({ rows, query }: { rows: TeamsLinkRow[]; query: strin
                     {r.chatName && <span className="truncate">{r.chatName}</span>}
                     {r.senderName && <span>{r.fromOwner ? "You" : r.senderName}</span>}
                     <span>{when}</span>
+                    <span>{r.category ?? "General"}{r.binnedBy === "owner" ? "" : " (auto)"}</span>
                   </span>
                 </a>
                 <span className="flex items-center gap-1">
+                  <select aria-label={`Move ${label} to a category`} value=""
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (!v) return;
+                      if (v === "__auto") return void onMove(r.url, null);
+                      if (v === "__new") {
+                        const name = window.prompt("New category name")?.trim();
+                        if (name) void onMove(r.url, name);
+                        return;
+                      }
+                      void onMove(r.url, v);
+                    }}
+                    className="h-8 max-w-[7.5rem] rounded-md border border-input bg-card px-1.5 text-xs text-muted-foreground">
+                    <option value="">Move to…</option>
+                    {moveTargets.map((c) => <option key={c} value={c}>{c}</option>)}
+                    <option value="__new">New category…</option>
+                    {r.binnedBy === "owner" && <option value="__auto">Automatic</option>}
+                  </select>
                   {r.messageUrl && (
                     <a href={r.messageUrl} target="_blank" rel="noopener noreferrer" aria-label={`Open the Teams message for ${label}`}
                       className="inline-flex min-h-8 items-center rounded-md px-2 text-xs font-medium text-primary hover:bg-muted">Teams</a>

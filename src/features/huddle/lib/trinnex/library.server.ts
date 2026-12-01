@@ -91,6 +91,8 @@ CREATE TABLE IF NOT EXISTS trinnex.teams_links (
   PRIMARY KEY (owner_email, chat_id, message_id, url)
 );
 CREATE INDEX IF NOT EXISTS teams_links_owner_idx ON trinnex.teams_links (lower(owner_email), sent_at DESC);
+-- The owner's own "Move to" bin for a link (library-core binTeamsLinks: always wins). The daily upsert never writes it.
+ALTER TABLE trinnex.teams_links ADD COLUMN IF NOT EXISTS category_override TEXT;
 `;
 
 let bootstrapped: Promise<void> | null = null;
@@ -738,6 +740,11 @@ export interface TeamsLinkRow {
   /** "Open in Teams" link to the message itself, when the flow wrote one. */
   messageUrl: string | null;
   sentAt: string;
+  /** The owner's own bin for this URL (null = binned automatically). */
+  override?: string | null;
+  /** Set by library.functions via binTeamsLinks (the dynamic grouper). */
+  category?: string;
+  binnedBy?: import("./library-core").BinSource;
 }
 
 /** Rows per INSERT: far under pg's 65535-parameter limit at 11 params a row. */
@@ -818,7 +825,7 @@ export async function listTeamsLinks(owners: string[], limit = 2000): Promise<Te
   if (!set.length) return [];
   await ensureBootstrapped();
   const r = await getPool().query(
-    `SELECT url, kind, name, chat_name, sender_name, from_owner, message_url, sent_at
+    `SELECT url, kind, name, chat_name, sender_name, from_owner, message_url, sent_at, category_override
        FROM trinnex.teams_links WHERE lower(owner_email) = ANY($1::text[])
       ORDER BY sent_at DESC LIMIT 5000`,
     [set],
@@ -833,7 +840,25 @@ export async function listTeamsLinks(owners: string[], limit = 2000): Promise<Te
       fromOwner: typeof x.from_owner === "boolean" ? x.from_owner : null,
       messageUrl: (x.message_url as string | null) ?? null,
       sentAt: new Date(x.sent_at as string).toISOString(),
+      override: (x.category_override as string | null) ?? null,
     })),
     limit,
   );
+}
+
+/** The owner's "Move to" for one URL (every row of it, across the caller's linked addresses). `category` null = back to
+ *  automatic. A named bin also joins the owner's Library categories, so the grouper's roster learns it. */
+export async function setTeamsLinkCategory(owners: string[], signedIn: string, url: string, category: string | null): Promise<boolean> {
+  const set = [...new Set(owners.map((o) => o.trim().toLowerCase()).filter(Boolean))];
+  if (!set.length) return false;
+  await ensureBootstrapped();
+  const cat = category === null ? null : cleanCategory(category);
+  const r = await getPool().query(
+    `UPDATE trinnex.teams_links SET category_override = $3, updated_at = now() WHERE lower(owner_email) = ANY($1::text[]) AND url = $2`,
+    [set, url, cat],
+  );
+  if (cat && (r.rowCount ?? 0) > 0) {
+    await getPool().query(`INSERT INTO trinnex.library_categories (owner_email, name) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [signedIn, cat]);
+  }
+  return (r.rowCount ?? 0) > 0;
 }

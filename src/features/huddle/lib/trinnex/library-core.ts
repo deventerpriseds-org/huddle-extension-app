@@ -166,19 +166,30 @@ const CATEGORY_HINTS: Array<[RegExp, string]> = [
   [/security|privacy|compliance|access/, "Security and compliance"],
 ];
 
+const normForCategory = (text: string): string =>
+  String(text ?? "").toLowerCase().replace(/\.[a-z0-9]+$/i, "").replace(/[_.\-]+/g, " ");
+
+/** Pure (AC-L3 step 1, split out 2026-12-01 so the Teams grouper shares it): the first EXISTING category one of whose
+ *  words (3+ letters, not "and"/"the", singular or plural) appears in the text; null when none does. */
+export function matchCategoryWords(text: string, existing: readonly string[]): string | null {
+  const padded = ` ${normForCategory(text).replace(/\s+/g, " ")} `;
+  for (const c of existing) {
+    const words = c.toLowerCase().split(/\s+/).filter((w) => w.length > 2 && w !== "and" && w !== "the");
+    if (words.length && words.some((w) => padded.includes(` ${w} `) || padded.includes(` ${w.replace(/s$/, "")} `)))
+      return c;
+  }
+  return null;
+}
+
 /**
  * Pure (AC-L3): the suggested category. An EXISTING category is preferred over a new one: first, an existing
  * category whose words appear in the file name; then a hint, mapped onto an existing category of the same name
  * (case-insensitive) when there is one; else "General".
  */
 export function suggestCategory(fileName: string, existing: readonly string[]): string {
-  const n = String(fileName ?? "").toLowerCase().replace(/\.[a-z0-9]+$/i, "").replace(/[_.\-]+/g, " ");
-  const padded = ` ${n.replace(/\s+/g, " ")} `;
-  for (const c of existing) {
-    const words = c.toLowerCase().split(/\s+/).filter((w) => w.length > 2 && w !== "and" && w !== "the");
-    if (words.length && words.some((w) => padded.includes(` ${w} `) || padded.includes(` ${w.replace(/s$/, "")} `)))
-      return c;
-  }
+  const n = normForCategory(fileName);
+  const hit = matchCategoryWords(fileName, existing);
+  if (hit) return hit;
   for (const [re, cat] of CATEGORY_HINTS) {
     if (re.test(n)) return existing.find((c) => c.toLowerCase() === cat.toLowerCase()) ?? cat;
   }
@@ -414,4 +425,75 @@ export function teamsLinkMatches(
   const q = query.trim().toLowerCase();
   if (!q) return true;
   return [teamsLinkLabel(row.url, row.name), row.url, row.chatName ?? "", row.senderName ?? ""].some((s) => s.toLowerCase().includes(q));
+}
+
+// --- Teams link bins (2026-12-01, owner: "you'll also need a router-like grouper to keep the files binned
+// dynamically") -----------------------------------------------------------------------------------------------------
+// EXTENDS suggestCategory (the Library's ONE category rule) rather than a parallel taxonomy. Like the huddle router
+// (routing.ts), the roster is DATA -- the owner's own Library categories -- so a category the owner adds re-bins every
+// item on the next load with no code change. Computed at read time: nothing stored goes stale. The owner's own
+// "Move to" choice (category_override) always wins.
+
+export type BinSource = "owner" | "words" | "hint" | "chat" | "general";
+
+/** Pure: the text a Teams link is binned on -- its label, chat name and the decoded URL path (a SharePoint site or
+ *  folder name, e.g. ".../sites/Finance/Shared Documents/Budgets/..." is usually the best signal). */
+export function teamsBinSignal(row: { url: string; name: string | null; chatName: string | null }): string {
+  let path = "";
+  try {
+    const u = new URL(row.url);
+    path = u.pathname
+      .split("/")
+      .map((s) => {
+        try {
+          return decodeURIComponent(s);
+        } catch {
+          return s;
+        }
+      })
+      .filter((s) => s && !/^:[a-z]:$/i.test(s) && !/^(sites|teams|personal|r|g|s|shared documents|documents|forms|_layouts|15|doc\.aspx|doc2\.aspx)$/i.test(s))
+      .join(" ");
+  } catch {
+    /* not a URL: label + chat only */
+  }
+  return [row.name ?? "", row.chatName ?? "", path].join(" ");
+}
+
+/**
+ * Pure: bin every Teams link. `categories` is the owner's roster (Library categories). Order of evidence:
+ * owner override > a roster category's words in the signal > a topic hint (may open a NEW bin) > the bin most of the
+ * SAME chat's other items landed in (chat affinity, the router's "context") > General.
+ */
+export function binTeamsLinks<T extends { url: string; name: string | null; chatName: string | null; override?: string | null }>(
+  rows: readonly T[],
+  categories: readonly string[],
+): (T & { category: string; binnedBy: BinSource })[] {
+  const general = categories.find((c) => c.toLowerCase() === "general") ?? "General";
+  const first = rows.map((r) => {
+    const own = String(r.override ?? "").trim();
+    if (own) return { ...r, category: cleanCategory(own), binnedBy: "owner" as BinSource };
+    const sig = teamsBinSignal(r);
+    const words = matchCategoryWords(sig, categories.filter((c) => c.toLowerCase() !== general.toLowerCase()));
+    if (words) return { ...r, category: words, binnedBy: "words" as BinSource };
+    const cat = suggestCategory(sig, categories);
+    if (cat.toLowerCase() === general.toLowerCase()) return { ...r, category: general, binnedBy: "general" as BinSource };
+    return { ...r, category: cat, binnedBy: "hint" as BinSource };
+  });
+  // Chat affinity: within one chat, the most common non-General bin (ties -> the first seen).
+  const byChat = new Map<string, Map<string, number>>();
+  for (const r of first) {
+    if (!r.chatName || r.binnedBy === "general") continue;
+    const m = byChat.get(r.chatName) ?? new Map<string, number>();
+    m.set(r.category, (m.get(r.category) ?? 0) + 1);
+    byChat.set(r.chatName, m);
+  }
+  return first.map((r) => {
+    if (r.binnedBy !== "general" || !r.chatName) return r;
+    const m = byChat.get(r.chatName);
+    if (!m) return r;
+    let best: string | null = null;
+    let n = 0;
+    for (const [c, k] of m) if (k > n) (best = c), (n = k);
+    return best ? { ...r, category: best, binnedBy: "chat" as BinSource } : r;
+  });
 }

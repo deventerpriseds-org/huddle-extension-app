@@ -56,7 +56,10 @@ export const listTrinnexLibraryFn = createServerFn({ method: "POST" })
       ]);
       const people = ppl && ppl.ok ? ppl.people : [];
       const owner = ppl && ppl.ok ? ppl.owner : null;
-      return { items, categories, people, owner, firefliesWaiting: ff, memoryReady: trinnexConfigured(), teamsLinks };
+      // The router-like grouper (library-core binTeamsLinks): binned on every load against the CURRENT categories, so a
+      // category added in the Library re-bins Teams items at once. Nothing about a bin is stored except an owner's move.
+      const { binTeamsLinks } = await import("./library-core");
+      return { items, categories, people, owner, firefliesWaiting: ff, memoryReady: trinnexConfigured(), teamsLinks: binTeamsLinks(teamsLinks, categories) };
     } catch {
       return { ...empty, error: "load_failed" };
     }
@@ -191,5 +194,23 @@ export const removeTrinnexFileFn = createServerFn({ method: "POST" })
       return (await removeLibraryItem(email, data.id)) ?? { removed: false, remaining: [], error: "not_found" };
     } catch {
       return { removed: false, remaining: [], error: "remove_failed" };
+    }
+  });
+
+/** 2026-12-01: the owner's "Move to" for one Teams link (null = back to automatic binning). */
+export const setTeamsLinkCategoryFn = createServerFn({ method: "POST" })
+  .inputValidator((raw: unknown) =>
+    z.object({ caller: Caller, url: z.string().url().max(2048), category: z.string().max(200).nullable() }).parse(raw),
+  )
+  .handler(async ({ data }): Promise<{ ok: boolean }> => {
+    const email = await callerEmail(data.caller);
+    if (!email) return { ok: false };
+    try {
+      const { callerOwners } = await import("../proposals/proposals.server");
+      const owners = await callerOwners(data.caller).catch(() => null);
+      const lib = await import("./library.server");
+      return { ok: await lib.setTeamsLinkCategory(owners?.length ? owners : [email], email, data.url, data.category) };
+    } catch {
+      return { ok: false };
     }
   });

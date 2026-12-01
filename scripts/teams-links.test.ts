@@ -202,3 +202,47 @@ describe("Library helpers", () => {
     expect(teamsLinkMatches(row, "nothing")).toBe(false);
   });
 });
+
+import { binTeamsLinks, matchCategoryWords, suggestCategory as suggest, teamsBinSignal } from "../src/features/huddle/lib/trinnex/library-core";
+
+describe("router-like grouper (binTeamsLinks)", () => {
+  const L = (url: string, chatName: string | null = null, name: string | null = null, override: string | null = null) => ({ url, name, chatName, override });
+
+  test("TB1 the owner's own Move-to always wins over every automatic signal", () => {
+    const [r] = binTeamsLinks([L("https://x.example/q3-budget.xlsx", "c", null, "Board pack")], ["Finance"]);
+    expect([r.category, r.binnedBy]).toEqual(["Board pack", "owner"]);
+  });
+
+  test("TB2 a roster category's words in the SharePoint site/folder path bin it (noise segments ignored)", () => {
+    const url = "https://t.sharepoint.com/:w:/r/sites/Apollo/Shared%20Documents/Plan.docx";
+    expect(teamsBinSignal({ url, name: null, chatName: null }).trim()).toBe("Apollo Plan.docx");
+    const [r] = binTeamsLinks([L(url)], ["Project Apollo", "General"]);
+    expect([r.category, r.binnedBy]).toEqual(["Project Apollo", "words"]);
+  });
+
+  test("TB3 no roster match: a topic hint opens a NEW bin; nothing at all -> General", () => {
+    const got = binTeamsLinks([L("https://x.example/files/vendor-contract.pdf"), L("https://x.example/a")], ["General"]);
+    expect(got.map((r) => [r.category, r.binnedBy])).toEqual([["Vendors", "hint"], ["General", "general"]]);
+  });
+
+  test("TB4 chat affinity: an unbinned item joins its chat's most common bin; other chats are not touched", () => {
+    const got = binTeamsLinks(
+      [L("https://x.example/budget.xlsx", "Ops"), L("https://x.example/forecast.xlsx", "Ops"), L("https://x.example/zz", "Ops"), L("https://x.example/yy", "Other")],
+      [],
+    );
+    expect(got.map((r) => [r.category, r.binnedBy])).toEqual([["Finance", "hint"], ["Finance", "hint"], ["Finance", "chat"], ["General", "general"]]);
+  });
+
+  test("TB5 DYNAMIC: a category the owner adds re-bins on the next load with no code change", () => {
+    const rows = [L("https://x.example/apollo-kickoff.pptx")];
+    expect(binTeamsLinks(rows, ["General"])[0].category).toBe("General");
+    expect(binTeamsLinks(rows, ["General", "Apollo"])[0].category).toBe("Apollo");
+  });
+
+  test("TB6 the split-out word matcher is the SAME rule suggestCategory uses for uploads", () => {
+    expect(matchCategoryWords("Q3 Vendor renewals.docx", ["Vendors", "Finance"])).toBe("Vendors");
+    expect(matchCategoryWords("misc.docx", ["Vendors"])).toBeNull();
+    expect(suggest("Q3 Vendor renewals.docx", ["Vendors", "Finance"])).toBe("Vendors");
+    expect(suggest("misc.docx", ["Vendors"])).toBe("General");
+  });
+});
