@@ -3173,6 +3173,32 @@ Do NOT repeat, restate, agree with, second-opinion, or add color to what the pri
       return resolveNamedTaskOwner(value) ?? winner.id;
     }
 
+    // The optional `priority` flag on both create tools (owner 2026-11-30: "the priorities i provided
+    // iris ... didnt take precedence"). Stars every task the create result names -- created, or matched
+    // to an existing open task -- through journey's set_priority_rank. See create-task-core.ts.
+    async function applyPriorityFlag(args: Record<string, unknown>, result: Record<string, unknown>) {
+      if (args.priority !== true || result.ok !== true) return result;
+      const { priorityStarTargets, starTasksAsPriority } = await import("./tasks/create-task-core");
+      const ids = priorityStarTargets(result);
+      if (!agentBackend.journey?.enabled || !data.caller?.entra_email) {
+        recordToolUse(winner.id, "set_priority_rank", "not starred — journey not connected", false);
+        return { ...result, starred: 0, starNote: "journey is not connected, so nothing was starred as a priority" };
+      }
+      if (!ids.length) {
+        recordToolUse(winner.id, "set_priority_rank", "not starred — no task id came back from the create", false);
+        return { ...result, starred: 0, starNote: "no task id came back, so nothing was starred — star them with set_priority_rank" };
+      }
+      const { starred, failed } = await starTasksAsPriority(data.caller, ids);
+      recordToolUse(
+        winner.id,
+        "set_priority_rank",
+        `starred ${starred.length}/${ids.length} as priorities`,
+        starred.length > 0,
+        failed.length ? failed.map((f) => f.error).join("; ") : undefined,
+      );
+      return { ...result, starred: starred.length, ...(failed.length ? { starFailed: failed } : {}) };
+    }
+
     async function createSuggestedTaskFromTool(args: Record<string, unknown>) {
       const title = String(args.title ?? args.task ?? args.name ?? "").trim();
       if (!title) {
@@ -3516,7 +3542,7 @@ Do NOT repeat, restate, agree with, second-opinion, or add color to what the pri
       // Per-entry guards (mirror the single path): exclusive-capability meta-task guard + dedup.
       const existing = await openTitlesForCreate("create_huddle_tasks");
       const survivors: string[] = [];
-      const skipped: Array<{ title: string; reason: string }> = [];
+      const skipped: Array<{ title: string; reason: string; task_id?: string }> = [];
       const deferred: Array<{ title: string; handedTo?: string; reason: string }> = [];
       for (const entry of entries) {
         const titleOwner = screenCapabilityMetaTask(entry, winner.id);
@@ -3527,7 +3553,9 @@ Do NOT repeat, restate, agree with, second-opinion, or add color to what the pri
         const key = normTitle(entry);
         if (createdTaskTitles.has(key) || matchesOpenTitle(key, existing, existingOpenTitles?.descriptions)) {
           createdTaskTitles.add(key);
-          skipped.push({ title: entry, reason: "an open task with this title already exists" });
+          // The matched open task's id, so the optional `priority` flag can star it (owner 2026-11-30).
+          const openId = existingOpenTitles?.ids?.get(key);
+          skipped.push({ title: entry, reason: "an open task with this title already exists", ...(openId ? { task_id: openId } : {}) });
           continue;
         }
         createdTaskTitles.add(key);
@@ -3941,6 +3969,7 @@ Do NOT repeat, restate, agree with, second-opinion, or add color to what the pri
                   "Optional board lane: Backlog, Ready, Up next, Doing, Done, or Blocked. Defaults to Backlog.",
               },
               blockReason: { type: "string", description: "Optional blocker note." },
+              priority: { type: "boolean", description: "Set true ONLY when the user says these are their PRIORITIES (or asks you to star them / make them the focus this week). Every task this call names, including one that already exists, is starred into This Week so the schedule is built around it. The result reports `starred` — say that number. Leave unset for ordinary to-dos." },
               date: {
                 type: "string",
                 description:
@@ -3967,6 +3996,7 @@ Do NOT repeat, restate, agree with, second-opinion, or add color to what the pri
                 description:
                   'The tasks to create, one string each. Keep any time/date phrase inline in the string (e.g. "Gym at 9am", "Call mom tomorrow") — it is parsed and scheduled server-side.',
               },
+              priority: { type: "boolean", description: "Set true ONLY when the user says these are their PRIORITIES (or asks you to star them / make them the focus this week). Every task this call names, including one that already exists, is starred into This Week so the schedule is built around it. The result reports `starred` — say that number. Leave unset for ordinary to-dos." },
               date: {
                 type: "string",
                 description:
@@ -4158,10 +4188,10 @@ Do NOT repeat, restate, agree with, second-opinion, or add color to what the pri
           // event-driven progress cue for it (no-op outside a ceremony/barge run).
           trackCeremonyToolStart(winner.id, c.name);
           if (c.name === "create_huddle_task") {
-            return JSON.stringify(await createSuggestedTaskFromTool(c.arguments));
+            return JSON.stringify(await applyPriorityFlag(c.arguments, await createSuggestedTaskFromTool(c.arguments)));
           }
           if (c.name === "create_huddle_tasks") {
-            return JSON.stringify(await createBatchTasksFromTool(c.arguments));
+            return JSON.stringify(await applyPriorityFlag(c.arguments, await createBatchTasksFromTool(c.arguments)));
           }
           if (c.name === "delegate_to_specialist") {
             return await dispatchDelegate(c.arguments);
@@ -5692,9 +5722,10 @@ Do NOT repeat, restate, agree with, second-opinion, or add color to what the pri
             lane: z.string().optional(),
             blockReason: z.string().optional(),
             date: z.string().optional(),
+            priority: z.boolean().optional().describe("Set true ONLY when the user says these are their PRIORITIES (or asks you to star them / make them the focus this week). Every task this call names, including one that already exists, is starred into This Week so the schedule is built around it. The result reports `starred` — say that number. Leave unset for ordinary to-dos."),
           }),
           execute: async (args) =>
-            JSON.stringify(await createSuggestedTaskFromTool(args as Record<string, unknown>)),
+            JSON.stringify(await applyPriorityFlag(args as Record<string, unknown>, await createSuggestedTaskFromTool(args as Record<string, unknown>))),
         });
 
         // create_huddle_tasks — batch multi-task create (mirrors the OpenAI path). Use for >1 task.
@@ -5704,9 +5735,10 @@ Do NOT repeat, restate, agree with, second-opinion, or add color to what the pri
           inputSchema: z.object({
             tasks: z.array(z.string()),
             date: z.string().optional(),
+            priority: z.boolean().optional().describe("Set true ONLY when the user says these are their PRIORITIES (or asks you to star them / make them the focus this week). Every task this call names, including one that already exists, is starred into This Week so the schedule is built around it. The result reports `starred` — say that number. Leave unset for ordinary to-dos."),
           }),
           execute: async (args) =>
-            JSON.stringify(await createBatchTasksFromTool(args as Record<string, unknown>)),
+            JSON.stringify(await applyPriorityFlag(args as Record<string, unknown>, await createBatchTasksFromTool(args as Record<string, unknown>))),
         });
 
         // create_artifact — save the agent's own finished work as a reviewable artifact (mirrors OpenAI path).

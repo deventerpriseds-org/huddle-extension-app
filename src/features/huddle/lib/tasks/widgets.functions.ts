@@ -100,7 +100,11 @@ export const getScheduleWidget = createServerFn({ method: "POST" })
         ),
         ds.readTodayCalendar(localDate(nowMs, timeZone), timeZone, data.caller, email),
       ]);
-      const sections = buildScheduleSections(rowsR.rows, timeZone, nowMs);
+      // The This Week pin list, so "★ This Week" here orders exactly like the Priorities tab. A failed
+      // read only loses the user's manual order (journey's order underneath still shows).
+      const { getWeekOrder } = await import("./tasks.server");
+      const weekOrder = await getWeekOrder(email).catch(() => [] as string[]);
+      const sections = buildScheduleSections(rowsR.rows, timeZone, nowMs, weekOrder);
       const today = ds.composeTodayItems({ todayKey: sections.todayKey, tz: timeZone, cal, todaySchedule: sections.todaySchedule, tasksError: rowsR.error });
       return { ok: !rowsR.error, ...(rowsR.error ? { error: rowsR.error } : {}), timeZone, ...sections, ...today };
     } catch (err) {
