@@ -78,3 +78,68 @@ describe("C1 controls (must pass)", () => {
     ]);
   });
 });
+
+import { dedupeTeamsLinks, saveTeamsLinks, teamsLinkRows, type TeamsLinkRow } from "../src/features/huddle/lib/trinnex/library.server";
+
+describe("C4 controls (must pass)", () => {
+  const msg = (i: number, extra: Record<string, unknown> = {}) =>
+    ({
+      chatId: "19:c@thread.example",
+      messageId: `m${i}`,
+      at: new Date(Date.UTC(2026, 10, 1, 0, i)).toISOString(),
+      senderId: "s",
+      senderName: "S",
+      fromOwner: false,
+      text: "x",
+      links: Array.from({ length: 25 }, (_, j) => ({ url: `https://x.example/${i}/${j}`, kind: "link", name: null })),
+      ...extra,
+    }) as never;
+
+  test("1000 messages x 25 links: every INSERT under 65535 params, never writes category_override, ON CONFLICT upsert", async () => {
+    const calls: { sql: string; n: number; keys: Set<string> }[] = [];
+    const pool = {
+      query: async (sql: string, params: unknown[]) => {
+        const keys = new Set<string>();
+        for (let i = 0; i < params.length; i += 11) keys.add(params.slice(i, i + 4).join("|"));
+        calls.push({ sql, n: params.length, keys });
+        return { rowCount: params.length / 11 };
+      },
+    };
+    const n = await saveTeamsLinks("Owner@X.example", Array.from({ length: 1000 }, (_, i) => msg(i)), pool as never);
+    expect(n).toBe(25_000);
+    expect(calls.length).toBeGreaterThan(1);
+    for (const c of calls) {
+      expect(c.n).toBeLessThan(65_535);
+      expect(c.sql).not.toMatch(/category_override/);
+      expect(c.sql).toMatch(/ON CONFLICT \(owner_email, chat_id, message_id, url\) DO UPDATE/);
+      expect(c.keys.size).toBe(c.n / 11); // no repeated key inside one statement
+    }
+  });
+  test("message_url only http(s); owner lower-cased", () => {
+    const cases: [string, string | null][] = [
+      ["javascript:alert(1)", null],
+      ["data:text/html,x", null],
+      ["https://teams.example/l/message/1", "https://teams.example/l/message/1"],
+    ];
+    for (const [webUrl, want] of cases) {
+      const r = teamsLinkRows("Owner@X.example", [msg(1, { webUrl })]);
+      expect(r[0][0]).toBe("owner@x.example");
+      expect(r[0][9]).toBe(want);
+    }
+  });
+  test("dedupe: one row per URL, newest first; newest NON-NULL override survives a re-share", () => {
+    const row = (sentAt: string, override: string | null, name: string): TeamsLinkRow => ({
+      url: "https://u.example/", kind: "link", name, chatName: null, senderName: null, fromOwner: null, messageUrl: null, sentAt, override,
+    });
+    const got = dedupeTeamsLinks([
+      row("2026-11-03T00:00:00.000Z", null, "newest re-share"),
+      row("2026-11-02T00:00:00.000Z", "Finance", "mid"),
+      row("2026-11-01T00:00:00.000Z", "Old", "oldest"),
+      { ...row("2026-11-04T00:00:00.000Z", null, "other"), url: "https://v.example/" },
+    ]);
+    expect(got.map((r) => [r.url, r.name, r.override])).toEqual([
+      ["https://v.example/", "other", null],
+      ["https://u.example/", "newest re-share", "Finance"],
+    ]);
+  });
+});
