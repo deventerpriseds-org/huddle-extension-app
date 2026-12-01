@@ -1191,3 +1191,88 @@ t("W42b a meeting row gone between claim and load: its memory is removed", async
   expect(st.chunks.length).toBe(0);
   expect(st.facts.length).toBe(0);
 });
+
+// ── I / J. Logging, model output as data, cost, uploads (chunk 6) ───────────────────────────────────
+t("W49 a marker in a transcript line, an action title and a speaker name never reaches a log line", async () => {
+  const MARK = ["Test-MARKER-LINE-7731", "Test-MARKER-TITLE-7732", "Test-MARKER-SPEAKER-7733"];
+  const lines: string[] = [];
+  const orig = { log: console.log, info: console.info, warn: console.warn, error: console.error };
+  for (const k of ["log", "info", "warn", "error"] as const) (console as any)[k] = (...a: unknown[]) => lines.push(a.map(String).join(" "));
+  try {
+    const st = withStore();
+    fake = (text) => ({ triples: [{ category: "decision", subject: "team", predicate: "chose", object: text.split(" ")[0], confidence: 0.9 }], failureKind: text.includes("7731") ? "500" : null });
+    digestFake = () => ({ failureKind: "timeout" });
+    const segs = [
+      { text: `We agreed ${MARK[0]} on the rollout.`, speaker: MARK[2], speakerLabel: MARK[2], at: "00:05" },
+      { text: "Second line about the vendor.", speaker: "Speaker 2", speakerLabel: "Speaker 2", at: "00:30" },
+    ];
+    const recs = ai.actionRecordsFor(MID, [q("prop-m1", "proposed", `${MARK[1]} send the deck`)], "Test");
+    await mem.ingestTrinnexSource({ ...M1, segments: segs, digest: true, actionItems: recs });
+    await mem.syncTrinnexActionItems({ ...M1 }, []);
+    await W.runMeetingIngest(
+      { meetingId: MID, ownerEmail: OWNER, generation: 1, startedGeneration: null },
+      { load: async () => { throw Object.assign(new Error(MARK[0]), { code: "57014" }); } } as any,
+      () => () => {},
+    );
+    mem.__setTrinnexDepsForTest({ ...searchDeps(), getPool: () => st.pool });
+    void st;
+  } finally {
+    Object.assign(console, orig);
+  }
+  expect(lines.length).toBeGreaterThan(3);
+  for (const l of lines) for (const m of MARK) expect(l.includes(m)).toBe(false);
+});
+
+t("W51 no request made during ingest carries tools: the work extractor body and the digest call", async () => {
+  const body = triples.workFactsRequestBody("x", { sourceKind: "meeting", speakerLabel: "Speaker 1", sourceDate: MEETING_DATE });
+  expect(Object.keys(body).sort()).toEqual(["input", "model", "text"]);
+  let captured: any = null;
+  mock.module(P("openai-responses.server.ts"), () => ({
+    callOpenAIResponses: async (inp: any) => {
+      captured = inp;
+      return { text: "## Summary" };
+    },
+  }));
+  const prev = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = "test-key";
+  try {
+    const r = await mem.realGenerateDigest("instr", "input");
+    expect(r).toEqual({ text: "## Summary" });
+  } finally {
+    if (prev === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = prev;
+  }
+  expect(captured.tools).toBeUndefined();
+  expect(captured.builtInTools).toBeUndefined();
+  expect(captured.maxToolHops).toBe(0);
+  delete process.env.OPENAI_API_KEY;
+  expect(await mem.realGenerateDigest("i", "x")).toEqual({ failureKind: "no_api_key" });
+  if (prev !== undefined) process.env.OPENAI_API_KEY = prev;
+});
+
+t("W52 one meeting ingest makes exactly P embeds + P extractions + 1 digest + 1 digest embed + A record embeds", async () => {
+  withStore();
+  withFacts();
+  const recs = ai.actionRecordsFor(MID, QUEUE, "Test");
+  const r = await fullIngest();
+  const P = r.chunks;
+  expect(embedCalls.length).toBe(P + 1 + recs.length);
+  expect(extractCalls.length).toBe(P);
+  expect(digestCalls.length).toBe(1);
+  // no new secret or env var: the only key the new code reads is OPENAI_API_KEY
+  for (const f of ["trinnex/work-facts.ts", "trinnex/digest.ts", "trinnex/action-items.ts", "trinnex/meeting-ingest.server.ts"]) {
+    const src = readFileSync(`${SRC}/${f}`, "utf8");
+    expect([...src.matchAll(/process\.env\.([A-Z_]+)/g)].map((m) => m[1]).filter((k) => k !== "AZURE_PG_URL")).toEqual([]);
+  }
+});
+
+t("W55 a Library upload's facts go through the work extractor with the upload's context; passages unchanged", async () => {
+  withStore();
+  await mem.ingestTrinnexSource({ ownerEmail: OWNER, sourceId: "00000000-0000-4000-8000-000000000004", sourceKind: "upload", title: "Test-plan.docx", date: "2026-11-12", category: "General", participants: [], segments: [{ text: "Our 2027 strategy is to double the municipal customer base.", page: "1" }] });
+  expect(extractCalls.length).toBe(1);
+  expect(extractCalls[0].ctx).toEqual({ sourceKind: "upload", passageKind: "document", speakerLabel: null, sourceDate: "2026-11-12" });
+  expect(triples.workFactsUserContent("x", extractCalls[0].ctx)).toContain("Source: uploaded document");
+  const libSrc = readFileSync(`${SRC}/trinnex/library.server.ts`, "utf8");
+  expect(libSrc).toContain("ingest: (input) => mem.ingestTrinnexSource({ ...input, series: null })");
+  expect(libSrc).not.toMatch(/digest: true|actionItems/);
+});
