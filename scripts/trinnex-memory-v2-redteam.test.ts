@@ -337,6 +337,21 @@ test("RT-R1c two meetings whose 'Speaker 2' are different people: the filter tak
   expect(r.facts.map((f: any) => f.citation.sourceId)).toEqual(["ff-rt-a"]);
 });
 
+test("RT-R1e one person under DIFFERENT labels in two meetings: each label is searched only in its own meeting", async () => {
+  const A = "trinnex:meeting:ff-rt-a";
+  const B = "trinnex:meeting:ff-rt-b";
+  const rows: Row[] = [
+    { id: "a-2", source: A, text: "Pat speaking in A.", metadata: mdOf(A, "Speaker 2", "Speaker 2", "00:10") },
+    { id: "b-2", source: B, text: "Lee speaking in B.", metadata: mdOf(B, "Speaker 2", "Speaker 2", "00:10") },
+    { id: "b-3", source: B, text: "Pat speaking in B.", metadata: mdOf(B, "Speaker 3", "Speaker 3", "00:20") },
+  ];
+  const seen: string[] = [];
+  relabelDeps(filteringPool(rows, [], seen), new Map([[A, { "Speaker 2": "Pat Example" }], [B, { "Speaker 2": "Lee Sample", "Speaker 3": "Pat Example" }]]));
+  const r: any = await mem.searchTrinnex({ query: "speaking", speaker: "Pat" }, OWNER);
+  expect(r.results.map((x: any) => x.quote).sort()).toEqual(["Pat speaking in A.", "Pat speaking in B."]);
+  expect(r.results.every((x: any) => x.speaker === "Pat Example")).toBe(true);
+});
+
 test("RT-R1d no current map came back: the ingest-time name still filters (unchanged behaviour)", async () => {
   const rows: Row[] = [{ id: "c-1", source: SOURCE, text: TEXT, metadata: mdOf(SOURCE, "Pat Example", "Speaker 2", "01:05") }];
   const seen: string[] = [];
