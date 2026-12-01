@@ -26,12 +26,19 @@ check("up: swaps with the row above (unchanged behaviour)", j(moveInBand(band, "
 check("down: swaps with the row below (unchanged behaviour)", j(moveInBand(band, "b", 1)) === "a,c,b,d", j(moveInBand(band, "b", 1)));
 check("up at the top edge is a no-op", moveInBand(band, "a", -1) === null, j(moveInBand(band, "a", -1)));
 check("down at the bottom edge is a no-op", moveInBand(band, "d", 1) === null, j(moveInBand(band, "d", 1)));
+check("bottom: first row drops to last, the rest keep their order", j(moveInBand(band, "a", "bottom")) === "b,c,d,a", j(moveInBand(band, "a", "bottom")));
+check("bottom: middle row drops to last", j(moveInBand(band, "b", "bottom")) === "a,c,d,b", j(moveInBand(band, "b", "bottom")));
+check("bottom: already last is a no-op (null, no write)", moveInBand(band, "d", "bottom") === null, j(moveInBand(band, "d", "bottom")));
+check("bottom: unknown id is a no-op", moveInBand(band, "zz", "bottom") === null, j(moveInBand(band, "zz", "bottom")));
 check("never mutates the input", (moveInBand(band, "d", "top"), band.join(",") === "a,b,c,d"), band.join(","));
 
 // The menu item is wired: the label, the "top" move, and the row-index gate all exist in the widget.
 const src = readFileSync(new URL("../src/features/huddle/components/JourneyWidgets.tsx", import.meta.url), "utf8");
 check("widget offers \"Move to top\" wired to the top move", /label: "Move to top"[^\n]*onMove\(row\.id, "top"\)/.test(src), "PriorityRow menu item");
 check("widget shows it from the third row down", /canMoveTop=\{i > 1\}/.test(src), "PrioritiesWidget row prop");
+
+check("widget offers \"Move to bottom\" wired to the bottom move", /label: "Move to bottom"[^\n]*onMove\(row\.id, "bottom"\)/.test(src), "PriorityRow menu item");
+check("widget shows it up to the third row from the end", /canMoveBottom=\{i < shown\.length - 2\}/.test(src), "PrioritiesWidget row prop");
 
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);
