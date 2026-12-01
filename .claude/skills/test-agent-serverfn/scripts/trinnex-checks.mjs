@@ -88,6 +88,32 @@ export const checks = [
     // PRIVACY: no screenshot (once files are uploaded the list shows their names; the shots branch is public).
   },
 
+  // 2026-12-01 (PR #308): Teams chat files + links, binned. Counts and presence only -- names/URLs are never read out.
+  // Clicks only local-state controls ("Show all", filter chips); never "Move to" (that writes an override).
+  async function trinnexLibraryFromTeams({ page, check }) {
+    const sec = page.locator('section[aria-label="From Teams"]');
+    await sec.waitFor({ timeout: 15000 }).catch(() => {});
+    check("Library shows 'From Teams'", (await sec.count()) === 1);
+    check("From Teams: Files/Links filter present", (await sec.locator('[aria-label="Filter Teams items"]').count()) === 1);
+    check("From Teams: category bins present (grouper ran)", (await sec.locator('[aria-label="Filter Teams items by category"] button').count()) >= 2);
+    const rows = () => sec.locator('select[aria-label^="Move "]');
+    const first = await rows().count();
+    check("From Teams: first page shows rows (1..50)", first >= 1 && first <= 50);
+    const more = sec.getByRole("button", { name: /^Show all \d+$/ });
+    if ((await more.count()) > 0) {
+      await more.first().click();
+      await page.waitForTimeout(500);
+      check("From Teams: 'Show all' reveals more than the first page", (await rows().count()) > first);
+    }
+    const all = await rows().count();
+    await sec.getByRole("button", { name: /^Files \d+$/ }).first().click();
+    await page.waitForTimeout(300);
+    const files = await rows().count();
+    check("From Teams: Files filter narrows to some files", files >= 1 && files < all);
+    check("From Teams: rows open in a new tab safely", (await sec.locator('a[target="_blank"]:not([rel*="noopener"])').count()) === 0);
+    check("From Teams: no horizontal scroll", await noHorizontalScroll(page));
+  },
+
   async function irisOneToOneUnchanged({ page, check, screenshot }) {
     // Back to the chat view first: after the Library the composer is not on screen at all (that, not Iris, is why
     // this check failed on 2026-11-20). Desktop rail: aria-label "Huddles" (Rail.tsx); phone bar: text "Huddle"
