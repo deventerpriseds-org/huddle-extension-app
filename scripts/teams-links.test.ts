@@ -394,3 +394,36 @@ describe("verifier loop 3 regressions", () => {
     expect(extractTeamsLinks(h('<a href="https://x.example/y"/>text</a>'))[0].name).toBe("text");
   });
 });
+
+// --- Verifier loop 4 (VERIFY-teams-links-4.md, branch claude_verify-teams-links-4) ---------------------------------
+describe("verifier loop 4 regressions", () => {
+  const h = (c: string) => ({ body: { contentType: "html", content: c } });
+  test("Y1 (G1) a 64 KB body of '<a \"' (the worst crafted shape) extracts in under 1 s", () => {
+    const body = '<a "'.repeat(16_000);
+    const s = performance.now();
+    extractTeamsLinks(h(body));
+    expect(performance.now() - s).toBeLessThan(1000);
+  });
+  test("Y2 (G2) entities in visible text are decoded once: '&amp;#64;' never becomes '@' (no host swap)", () => {
+    const got = extractTeamsLinks(h("<p>https://good.example&amp;#64;evil.example/x</p>")).map((l) => l.url);
+    expect(got.every((x) => !x.includes("@"))).toBe(true);
+    expect(extractTeamsLinks(h("<p>https://ok.example/a?b=1&amp;c=2</p>"))[0].url).toBe("https://ok.example/a?b=1&c=2");
+  });
+});
+
+// --- Verifier loop 5 (VERIFY-teams-links-5.md) ---------------------------------------------------------------------
+describe("verifier loop 5 regressions", () => {
+  test("Z1 (N1) entities decode in ONE pass on every path: '&#38;#x40;' never becomes '@'", () => {
+    const evil = "https://good.example&#38;#x40;evil.example/";
+    const paths = [
+      { body: { contentType: "html", content: `<a href="${evil}">x</a>` } },
+      { body: { contentType: "html", content: `<p>${evil}</p>` } },
+      { body: evil },
+      { attachments: [{ contentType: "reference", contentUrl: evil, name: "f" }] },
+    ];
+    for (const m of paths) for (const l of extractTeamsLinks(m)) expect(l.url.includes("@")).toBe(false);
+    expect(cleanUrl("https://a.example/?q=&#38;amp;")).toBe("https://a.example/?q=&amp;");
+    expect(cleanUrl("https://a.example/?a=1&amp;b=2")).toBe("https://a.example/?a=1&b=2");
+    expect(cleanUrl("https&#x3a;//a.example/&#x41;")).toBe("https://a.example/A");
+  });
+});

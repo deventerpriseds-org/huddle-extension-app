@@ -26,21 +26,22 @@ const FILE_EXT = /\.(pdf|docx?|xlsx?|xlsm|pptx?|csv|txt|md|rtf|zip|vsdx?|one|png
 /** SharePoint/OneDrive "share" links: /:w:/ Word, /:x:/ Excel, /:p:/ PowerPoint, /:b:/ PDF, /:t:/ text, /:i:/ image, /:v:/ video, /:u:/ other, /:f:/ folder. */
 const SHARE_LINK = /\/:[wxpbtivuf]:\//i;
 
+const NAMED: Record<string, string> = { quot: '"', apos: "'", lt: "<", gt: ">", nbsp: " ", amp: "&" };
+const codePoint = (n: number): string => String.fromCodePoint(Number.isFinite(n) && n >= 0 && n <= 0x10ffff ? n : 0xfffd);
+/** Pure: decode HTML entities in ONE pass (verifier loop 5, N1). The old chain of replaces let one entity's output
+ *  form a new entity for a later pass (`&#38;#x40;` -> `&#x40;` -> `@`), which changed a URL's host. One regex now
+ *  matches every form; its output is never scanned again. */
 const decodeEntities = (s: string): string =>
-  s
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d) <= 0x10ffff ? Number(d) : 0xfffd))
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16) <= 0x10ffff ? parseInt(h, 16) : 0xfffd))
-    .replace(/&amp;/gi, "&");
+  s.replace(/&(?:#(\d+)|#x([0-9a-f]+)|(quot|apos|lt|gt|nbsp|amp));/gi, (m, dec, hex, name) =>
+    dec !== undefined ? codePoint(Number(dec)) : hex !== undefined ? codePoint(parseInt(hex, 16)) : NAMED[String(name).toLowerCase()] ?? m,
+  );
 
 /** Pure: a usable http(s) URL, or null. Trailing sentence punctuation from a bare URL is trimmed. */
-export function cleanUrl(raw: unknown, bare = false): string | null {
+export function cleanUrl(raw: unknown, bare = false, alreadyDecoded = false): string | null {
   if (typeof raw !== "string") return null;
-  let u = decodeEntities(raw).trim();
+  // Decode entities exactly ONCE (verifier loop 4, G2: the visible-text pass had already decoded, so a second decode
+  // turned a literal "&amp;#64;" into "@" and the stored URL opened a different host).
+  let u = (alreadyDecoded ? raw : decodeEntities(raw)).trim();
   // Verifier loop 2 (R1): the length cap comes FIRST, so no later step ever works on an oversized string.
   if (u.length > MAX_URL) return null;
   if (bare) u = trimBareUrl(u);
@@ -121,7 +122,8 @@ const BARE_URL = /\bhttps?:\/\/[^\s<>"']+/gi;
 /** One tag's attribute run: anything but ">" outside quotes (verifier loop 1, A17: `title="a > b"`). */
 // Bounded (verifier loop 2, R2): a quoted value is at most MAX_URL*2 chars and a tag at most 8192 tokens, so an
 // unclosed quote cannot make every later "<a" rescan the whole body.
-const ATTRS = `((?:[^>"']|"[^"]{0,4096}"|'[^']{0,4096}'){0,8192})`;
+// Verifier loop 4 (G1): 1024 pieces (was 8192) keeps a 64 KB crafted body to ~0.4 s; a real tag is far shorter.
+const ATTRS = `((?:[^>"']|"[^"]{0,4096}"|'[^']{0,4096}'){0,1024})`;
 const ANCHOR_OPEN = new RegExp(`<a\\b${ATTRS}>`, "gi");
 /** One attribute: name, then an optional double-quoted, single-quoted or bare value. */
 // Verifier loop 3 (F1): as in HTML5, an UNQUOTED value runs to whitespace or ">" (a quote inside it is just a
@@ -208,7 +210,7 @@ export function extractTeamsLinks(m: Record<string, unknown>): TeamsLink[] {
       // attribute values never match.
       const visible = decodeEntities(visibleHtml.replace(TAG, " "));
       for (const mm of visible.matchAll(BARE_URL)) {
-        const url = cleanUrl(mm[0], true);
+        const url = cleanUrl(mm[0], true, true);
         if (url) add({ url, kind: looksLikeFile(url) ? "file" : "link", name: null });
       }
     } else {
