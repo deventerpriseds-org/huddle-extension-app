@@ -7,7 +7,7 @@
 // SUPERSEDES:    nothing. SUPERSEDED-BY: nothing -- current.
 // EVIDENCE:      scripts/trinnex-work-facts.test.ts; docs/qc-evidence/BUILD-trinnex-memory-v2.md.
 // No I/O here: memory.server.ts (ingest) and the search path call these.
-import { WORK_FACT_CATEGORIES, type WorkFactCategory } from "../rag/triples.server";
+import { WORK_FACT_CATEGORIES, plainText, type WorkFactCategory } from "../rag/triples.server";
 
 export { WORK_FACT_CATEGORIES };
 export type { WorkFactCategory };
@@ -159,13 +159,9 @@ export function objectSupported(object: string, passage: string, sourceDate?: st
 // Round 1 matched the red-team's strings. Round 2 changes the SHAPE: every meaning check compares the fact with the
 // SENTENCE(S) of the passage that support it, and fails closed.
 
-/** Pure: Unicode-normalised text (NFKC: full-width letters and brackets become ASCII) with zero-width characters
- *  removed. Every guard reads text through this, so a look-alike spelling is the same spelling. */
-export function plainText(s: string): string {
-  return String(s ?? "")
-    .normalize("NFKC")
-    .replace(/[\u200b-\u200f\u2060-\u2064\ufeff\u00ad]/g, "");
-}
+/** `plainText` (NFKC + zero-width strip) lives in rag/triples.server.ts: ONE normaliser for the request body, the
+ *  speaker label and every guard here, so a look-alike spelling is the same spelling everywhere. */
+export { plainText };
 
 /** Pure: the passage's sentences: a line break, or . ! ? ; followed by a space, ends one ("2.4m" stays whole). */
 export function sentencesIn(passage: string): string[] {

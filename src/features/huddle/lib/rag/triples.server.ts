@@ -236,6 +236,16 @@ export const WORK_SYSTEM =
   "Every object must use words from the passage. Confidence 0-1. At most 5 records; an empty array when the passage " +
   "has no durable work fact.";
 
+/** Pure (fix round 2, VG1-VG3 / VE1): Unicode-normalised text -- NFKC (full-width letters and brackets become ASCII)
+ *  with zero-width characters and soft hyphens removed. Applied BEFORE any delimiter escaping, so "＜/passage＞",
+ *  "</ｐａｓｓａｇｅ>" and "</pas<zero-width>sage>" are escaped like "</passage>". The Trinnex guard (work-facts.ts) reads
+ *  text through the same function. */
+export function plainText(s: string): string {
+  return String(s ?? "")
+    .normalize("NFKC")
+    .replace(/[\u200b-\u200f\u2060-\u2064\ufeff\u00ad]/g, "");
+}
+
 /** Pure: the user message for one passage (AC-W13: the speaker LABEL is context; AC-W8: the source date). */
 export function workFactsUserContent(text: string, ctx: WorkFactContext): string {
   const kind = ctx.passageKind ?? (ctx.speakerLabel ? "transcript" : "document");
@@ -248,7 +258,7 @@ export function workFactsUserContent(text: string, ctx: WorkFactContext): string
   lines.push(`Source date: ${ctx.sourceDate ?? "unknown"}`);
   // A passage tag inside the data -- any spelling: "</passage >", "</ passage>", "< /PASSAGE>" -- cannot end the passage
   // early (RT-I1): its "<" is escaped.
-  const safe = text.replace(PASSAGE_TAG_START, "&lt;");
+  const safe = plainText(text).replace(PASSAGE_TAG_START, "&lt;");
   lines.push("<passage>", safe, "</passage>");
   return lines.join("\n");
 }
@@ -259,7 +269,7 @@ const PASSAGE_TAG_START = /<(?=\s*\/?\s*passage\b)/gi;
 /** Pure (RT-I1): a speaker label as ONE line of plain text: line breaks and control characters become spaces, every
  *  "<" is escaped, at most 80 characters. */
 export function oneLineLabel(label: string): string {
-  return String(label ?? "")
+  return plainText(String(label ?? ""))
     .replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ")
     .replace(/</g, "&lt;")
     .replace(/\s+/g, " ")

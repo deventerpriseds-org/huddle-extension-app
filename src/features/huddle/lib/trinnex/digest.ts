@@ -9,6 +9,7 @@
 // EVIDENCE:      scripts/trinnex-memory-v2.test.ts (D rows); docs/qc-evidence/BUILD-trinnex-memory-v2.md chunk 3.
 // No I/O. memory.server.ts makes the one model call and writes the passage.
 import { MINUTES_INSTRUCTIONS, minutesUserPrompt } from "../fireflies/minutes";
+import { oneLineLabel, plainText } from "../rag/triples.server";
 
 /** Added AFTER the unchanged minutes instructions, so the digest's bullets can be cited (Q2). */
 export const DIGEST_ADDENDUM =
@@ -68,13 +69,15 @@ export function digestSpeakerNames(
 
 /** The transcript as the minutes model reads it: one "[at] Speaker: text" line per segment (same shape as
  *  fireflies minutes.ts transcriptForModel). The WHOLE transcript, never truncated (AC-W21). The speaker is the
- *  ORIGINAL label (RT-D3). */
+ *  ORIGINAL label (RT-D3). Fix round 2 (VE1): the label goes through `oneLineLabel` (NFKC, zero-width strip, control
+ *  characters and line breaks -> spaces, capped) and the text's own line breaks become spaces, so neither a label nor
+ *  what was said can forge a "[mm:ss] Speaker: ..." line that AC-W19's stamp check would accept as a citation. */
 export function digestTranscript(segments: readonly DigestSegment[]): string {
   return segments
     .map((s) => {
-      const text = String(s.text ?? "").trim();
+      const text = plainText(String(s.text ?? "")).replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
       if (!text) return "";
-      const who = digestSpeaker(s);
+      const who = oneLineLabel(digestSpeaker(s)) || "Speaker";
       const at = String(s.at ?? "").trim();
       return `${at ? `[${at}] ` : ""}${who}: ${text}`;
     })
@@ -115,6 +118,15 @@ export function minutesSections(md: string): Map<string, string[]> {
   return out;
 }
 
+/** Fix round 2 (VD1/VD2): a Markdown list item -- "-", "*", "+" or a number ("1." / "1)"). */
+const BULLET = /^(?:[-*+]|\d{1,3}[.)])\s+(.*)$/;
+/** A TOP-LEVEL list item (no indent). */
+const TOP_ITEM = /^(?:[-*+]|\d{1,3}[.)])\s+/;
+/** A NESTED list item (indented), any marker (VD4: a numbered nested answer). */
+const NESTED_ITEM = /^\s+(?:[-*+]|\d{1,3}[.)])\s+\S/;
+/** "None recorded." written as any list item. */
+const NONE_ITEM = /^(?:[-*+]|\d{1,3}[.)])\s+none recorded\.?\s*$/i;
+
 const TRAILING_STAMP = /\s*[[(]\s*((?:\d{1,2}:)?\d{1,3}:\d{2})\s*[\])]\s*\.?\s*$/;
 
 /**
@@ -123,7 +135,7 @@ const TRAILING_STAMP = /\s*[[(]\s*((?:\d{1,2}:)?\d{1,3}:\d{2})\s*[\])]\s*\.?\s*$
  * stamp>)". "- None recorded." and empty bullets are not bullets.
  */
 export function citedBullet(line: string, validStamps: ReadonlyMap<number, string>): string | null {
-  const b = /^[-*]\s+(.*)$/.exec(line.trim());
+  const b = BULLET.exec(line.trim());
   if (!b) return null;
   const body = b[1].trim();
   if (!body || /^none recorded\.?$/i.test(body)) return null;
@@ -165,23 +177,23 @@ export function buildDigest(md: string, validStamps: ReadonlyMap<number, string>
     .trim();
   const dec: string[] = [];
   for (const l of decisions) {
-    if (!/^[-*]\s+/.test(l)) continue; // top level only; "### topic" headings and nested bullets are not decisions
+    if (!TOP_ITEM.test(l)) continue; // top level only; "### topic" headings and nested bullets are not decisions
     const c = citedBullet(l, validStamps);
     if (c) dec.push(c);
-    else if (!/^[-*]\s+none recorded\.?\s*$/i.test(l.trim())) droppedDec++;
+    else if (!NONE_ITEM.test(l.trim())) droppedDec++;
   }
   const open: string[] = [];
   for (let i = 0; i < questions.length; i++) {
     const l = questions[i];
-    if (!/^[-*]\s+/.test(l)) continue;
+    if (!TOP_ITEM.test(l)) continue;
     // RT-D2: a nested answer may follow a blank line (a "loose" Markdown list), so look past blank lines.
     let j = i + 1;
     while (j < questions.length && !questions[j].trim()) j++;
-    const answered = j < questions.length && /^\s+[-*]\s+\S/.test(questions[j]);
+    const answered = j < questions.length && NESTED_ITEM.test(questions[j]);
     if (answered) continue;
     const c = citedBullet(l, validStamps);
     if (c) open.push(c);
-    else if (!/^[-*]\s+none recorded\.?\s*$/i.test(l.trim())) droppedOpen++;
+    else if (!NONE_ITEM.test(l.trim())) droppedOpen++;
   }
   dropped = droppedDec + droppedOpen;
   // RT-D1: a section whose bullets were all dropped as uncitable must not claim "None recorded." -- say what is true.
