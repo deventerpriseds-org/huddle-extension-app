@@ -16,6 +16,7 @@ import { embed as realEmbed } from "../rag/embed.server";
 // Memory v2 (AC-W4): Trinnex facts use the WORK extractor. The personal extractTriples / extractTriplesDetailed are
 // never called from this lane, and personal callers never call the work one.
 import { extractWorkFactsDetailed as realExtractTriples, type WorkFactContext } from "../rag/triples.server";
+import { buildDigest, digestInstructions, digestUserPrompt, stampIndex } from "./digest";
 import { acceptWorkFact, contentWords, decodePredicate, displayFactSubject, displaySpeaker, sourceDay, type FactDropReason } from "./work-facts";
 import { chunkText } from "../rag/chunk";
 import type { ChunkRow, RagStore } from "../rag/types";
@@ -63,6 +64,8 @@ export interface TrinnexIngestInput {
    *  called before EVERY write (each passage and each fact batch). When it returns true the ingest writes nothing
    *  more, deletes whatever it already wrote for this source, and returns `cancelled: true`. */
   shouldStop?: () => boolean | Promise<boolean>;
+  /** Memory v2 (section D, Q1): build ONE digest passage for this source. Meetings only; ignored for an upload. */
+  digest?: boolean;
 }
 
 export interface TrinnexIngestResult {
@@ -73,6 +76,11 @@ export interface TrinnexIngestResult {
   factsFailure: string | null;
   /** True when `shouldStop` fired: nothing of this source is left in the Trinnex store. */
   cancelled?: boolean;
+  /** Memory v2 (AC-W22): the KIND of a digest failure (model, bad output, or its embedding), or null. Passages and
+   *  facts are stored either way; only the digest passage is missing. */
+  digestFailure?: string | null;
+  /** Memory v2: 1 when a digest passage was written, else 0. */
+  digests?: number;
 }
 
 /** AC-C5 (verifier loop 1): the KIND of an embedding failure -- "no_api_key", "<status> <provider code>",
@@ -116,6 +124,9 @@ interface Deps {
   /** AC-C5: surface a fact-extraction failure through the EXISTING background-AI quota alert (ai-quota: bell row +
    *  Iris notice for a quota kind; kind logged for every other). Never throws. */
   reportFailure: (kind: string, ownerEmail: string) => Promise<void>;
+  /** Memory v2 (AC-W18): ONE model call that writes the meeting minutes (MINUTES_INSTRUCTIONS + digest addendum).
+   *  Returns the Markdown, or the failure KIND (status + provider code, "timeout"); never message text. */
+  generateDigest: (instructions: string, input: string) => Promise<{ text: string } | { failureKind: string }>;
   /** Loop-2 backstop: which of these source keys are LIVE for the owner (main DB, library.server
    *  liveTrinnexSources). Search and the orphan sweeper both read it; one batched lookup per call. */
   liveSources: (ownerEmail: string, keys: string[]) => Promise<LiveSources>;
@@ -143,12 +154,38 @@ async function realReportFailure(kind: string, ownerEmail: string): Promise<void
     /* the item's own status still tells the owner */
   }
 }
+/** The digest call: the same Luna tier and Responses transport as the minutes (fireflies.server callLuna), with a
+ *  background-sized budget because it runs in the queued worker, never in a save request. */
+export const DIGEST_TIMEOUT_MS = 120_000;
+export async function realGenerateDigest(instructions: string, input: string): Promise<{ text: string } | { failureKind: string }> {
+  if (!process.env.OPENAI_API_KEY) return { failureKind: "no_api_key" };
+  // AbortSignal.timeout: this module owns no timer of its own (SWEEP6 pins that for the sweep).
+  const signal = AbortSignal.timeout(DIGEST_TIMEOUT_MS);
+  const { callOpenAIResponses } = await import("../openai-responses.server");
+  const { aiFailureKind } = await import("../fallbacks");
+  try {
+    const r = await callOpenAIResponses({
+      model: "gpt-5.6-luna",
+      reasoningEffort: "low",
+      instructions,
+      transcript: [{ role: "user", content: input }],
+      maxToolHops: 0,
+      signal,
+    });
+    if (signal.aborted) return { failureKind: "timeout" };
+    return { text: String(r.text ?? "") };
+  } catch (e) {
+    return { failureKind: signal.aborted ? "timeout" : aiFailureKind(e) };
+  }
+}
+
 const REAL: Deps = {
   getPool: getTrinnexPool,
   configured: trinnexPgConfigured,
   embed: realEmbed,
   extractTriples: realExtractTriples,
   reportFailure: realReportFailure,
+  generateDigest: realGenerateDigest,
   liveSources: async (ownerEmail, keys) => (await import("./library.server")).liveTrinnexSources(ownerEmail, keys),
 };
 /** TEST-ONLY default when a test swaps deps without a liveSources: every key is live, so no test can reach the
@@ -454,9 +491,77 @@ export async function ingestTrinnexSource(input: TrinnexIngestInput): Promise<Tr
     console.warn(`[trinnex] facts failed source_kind=${input.sourceKind} kind=${factsFailure}`);
     await deps.reportFailure(factsFailure, owner);
   }
+
+  // Memory v2 section D: ONE digest passage per MEETING (Q1: never an upload), from the WHOLE transcript (AC-W21).
+  // Never fact evidence (it is not in `written`, AC-W23). A failure stores no digest and records the KIND (AC-W22).
+  let digestFailure: string | null = null;
+  let digests = 0;
+  if (input.digest && input.sourceKind === "meeting" && kind === "transcript" && chunkIds.size > 0) {
+    const d = await writeDigest(input, owner, source, stopped);
+    if (d === "cancelled") return cancel();
+    if (d === "ok") digests = 1;
+    else digestFailure = d;
+    if (digestFailure) {
+      console.warn(`[trinnex] digest failed source_kind=${input.sourceKind} kind=${digestFailure}`);
+      await deps.reportFailure(digestFailure, owner);
+    }
+  }
   const dropped = Object.entries(drops).map(([k, v]) => `${k}:${v}`).join(",") || "0";
-  console.info(`[trinnex] ingest source_kind=${input.sourceKind} passages=${chunkIds.size} facts=${facts} facts_dropped=${dropped}`);
-  return { chunks: chunkIds.size, facts, factsFailure };
+  console.info(
+    `[trinnex] ingest source_kind=${input.sourceKind} passages=${chunkIds.size} facts=${facts} facts_dropped=${dropped} digests=${digests}`,
+  );
+  return { chunks: chunkIds.size, facts, factsFailure, digestFailure, digests };
+}
+
+/** Metadata shared by every passage of a source (title, date, series, participants, owner). */
+function sourceMetadata(input: TrinnexIngestInput, owner: string): Record<string, unknown> {
+  const md: Record<string, unknown> = {
+    sourceId: input.sourceId,
+    owner_email: owner,
+    sourceKind: input.sourceKind,
+    title: input.title,
+    date: input.date,
+    series: clean(input.series),
+    category: clean(input.category),
+    participants: input.participants ?? [],
+  };
+  if (input.sourceKind === "meeting") md.fireflies_title = clean(input.firefliesTitle) ?? input.title;
+  return md;
+}
+
+/**
+ * Memory v2 (AC-W18..W22): one model call (the minutes prompt + digest addendum) over the whole transcript, then the
+ * digest passage (Summary / Decisions / Open questions, every kept bullet cited to a transcript line's time) is
+ * embedded and written under the SAME source key, so delete, the sweeper and the live filter cover it (AC-W33).
+ * Returns "ok", "cancelled", or the failure KIND.
+ */
+async function writeDigest(
+  input: TrinnexIngestInput,
+  owner: string,
+  source: string,
+  stopped: () => Promise<boolean>,
+): Promise<"ok" | "cancelled" | string> {
+  const gen = await deps.generateDigest(digestInstructions(), digestUserPrompt(input.title, sourceDay(input.date), input.segments));
+  if ("failureKind" in gen) return gen.failureKind || "error";
+  const built = buildDigest(gen.text, stampIndex(input.segments));
+  if (!built) return "bad_output";
+  let vec: number[];
+  try {
+    vec = await deps.embed(built.text);
+  } catch (e) {
+    return embedFailureKind(e);
+  }
+  if (await stopped()) return "cancelled";
+  await store().writeChunk({
+    scope: "global",
+    agentId: trinnexOwnerTag(owner),
+    text: built.text,
+    source,
+    metadata: { ...sourceMetadata(input, owner), kind: "digest", speaker: null, speaker_label: null, at: null, page: null },
+    embedding: vec,
+  });
+  console.info(`[trinnex] digest source_kind=${input.sourceKind} decisions=${built.decisions} open_questions=${built.openQuestions} bullets_dropped=${built.dropped}`);
+  return "ok";
 }
 
 /**

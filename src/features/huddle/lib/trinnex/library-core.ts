@@ -115,7 +115,8 @@ export function ingestFailKind(e: unknown): string {
  *  Meetings items alike. */
 export function factsFailureNotice(stored: string | null | undefined): string | null {
   if (!stored || !stored.startsWith("facts:")) return null;
-  const kind = stored.slice("facts:".length);
+  // Memory v2: a stored value may carry a digest kind too ("facts:<kind>|digest:<kind>").
+  const kind = stored.slice("facts:".length).split("|")[0];
   if (kind === "no_api_key") return FACTS_NO_KEY_TEXT;
   return isQuotaKind(kind) ? FACTS_QUOTA_TEXT : `Facts not extracted (${kind || "error"})`;
 }
