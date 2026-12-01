@@ -1160,3 +1160,34 @@ t("W50 a run failure records its KIND only; notices combine facts / digest / act
   expect(W.memoryNotices({ factsFailure: "500", digestFailure: "timeout", actions: { added: 0, removed: 0, failure: null } })).toBe("facts:500|digest:timeout");
   expect(W.memoryNotices({ factsFailure: null, digestFailure: null })).toBeNull();
 });
+
+t("W41b a save after a run DIED mid-way starts the new generation clean (no stale passages of the old triage are resumed)", async () => {
+  withFacts();
+  digestFake = () => ({ text: FX.fakeMinutes({}) });
+  const h = harness({ segments: FX.M1_SEGMENTS, aiMs: 15_000 }); // the first run is cut after 2-3 passages
+  await h.heartbeat();
+  expect(h.st.of(SRC_M3, "transcript").length).toBeGreaterThan(0);
+  expect(h.st.of(SRC_M3, "transcript").length).toBeLessThan(FX.M1_SEGMENTS.length);
+  h.save("Test-Renamed review");
+  await h.runUntilSettled();
+  expect(h.row.state).toBe("ingested");
+  const all = h.st.chunks.filter((c: any) => c.source === SRC_M3);
+  expect(all.length).toBeGreaterThan(0);
+  expect(all.every((c: any) => c.metadata.title === "Test-Renamed review")).toBe(true);
+});
+
+t("W42b a meeting row gone between claim and load: its memory is removed", async () => {
+  const st = withStore();
+  withFacts();
+  digestFake = () => ({ text: FX.fakeMinutes({}) });
+  await mem.ingestTrinnexSource({ ...M1, sourceId: M3_ID, segments: FX.M1_SEGMENTS, digest: true });
+  expect(st.chunks.length).toBeGreaterThan(0);
+  const r = await W.runMeetingIngest(
+    { meetingId: M3_ID, ownerEmail: OWNER, generation: 2, startedGeneration: 1 },
+    { load: async () => null, ingest: async () => { throw new Error("never"); }, removeMemory: (id: string, o: string) => mem.deleteTrinnexSource(id, o), isCurrent: async () => false, markStarted: async () => {}, progress: async () => {}, finish: async () => {} } as any,
+    () => () => {},
+  );
+  expect(r.outcome).toBe("gone");
+  expect(st.chunks.length).toBe(0);
+  expect(st.facts.length).toBe(0);
+});
