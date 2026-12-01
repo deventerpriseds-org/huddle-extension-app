@@ -11,6 +11,14 @@
   Passage text is embedded WITHOUT speaker names (speaker + speaker_label are metadata, memory.server.ts:354-361), so naming later =
   metadata relabel, no re-embed. No relabel function exists yet. Prototype v2: meetings auto-load as Speaker N; "Name voices" is a
   separate optional lane; action-item owners a third lane.
+- 2026-12-01 owner triaged 2 meetings (azure-pg-query 46559934036 / sizes run after): 12-min, 154 lines -> INGESTED (first meeting
+  ever in Trinnex memory); 36-min, 462 lines / 29.5k chars -> FAILED with bare "ingest_failed" (not an embed error: those carry a kind).
+  Cause unknown -- the reason only reached the SWA console. Commit 87fb4709 records ingest_failed:<kind> (ingestFailKind, pure,
+  never message text; 11/11 tests, 2 mutations FIRED w/ clean control). NOT live (PR #307). Owner's retry tells transient vs size.
+- CORRECTION: "Teams never reaches Trinnex" is now partly stale -- PR #308 (another session, live 12-01) puts Teams chat FILES and
+  LINKS in the Trinnex Library. Teams message TEXT still is not in memory.
+- Seen in owner screenshot 12-01 (not fixed): action items "Discussion timestamp: (08:44-09:19)." extracted as real items; save
+  toasts stack over the Meetings header; title fallback shows raw "transcript-<ISO>" file name.
 
 ## Priorities widget: "Move to top" in the This Week menu (2026-11-30, NOT owner-confirmed live) -- ACT:priorities-move-to-top
 Additive: one more ⋮ item on This Week rows of the LIVE Priorities widget (JourneyWidgets.tsx PriorityRow), shown when the row is 3rd or lower (row 2's Move up already does it). Reorder math is now the pure `moveInBand` (lib/tasks/band-move.ts); it still writes the full id list through `reorderWidgetBand` -> tasks.week_order, same as Move up/down. Test: `bun scripts/band-move.test.ts`.
