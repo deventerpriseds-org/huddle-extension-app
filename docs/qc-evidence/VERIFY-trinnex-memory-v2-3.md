@@ -112,3 +112,17 @@ Its full input table is above; the file is in the verifier's worktree for the pa
 | Personal memory extraction unchanged vs main (VP1-VP9) | `bun test scripts/verify-v2/ingest-remap-personal.test.ts` 9 pass 0 fail | (suite only) | CONFIRMED |
 | Speaker re-map search (VR1/VR2, RT-R1), digest speaker labels (RT-D3) | in `trinnex-memory-v2-verify` (146) / `-redteam` (67), GREEN | S-rows in section 5 | CONFIRMED |
 | Queued/resumable ingest, no-duplicate resume, minutes lease untouched, owner scoping, delete leaves no orphans, logs carry no content (W30-W43, W52-W57 offline halves) | `trinnex-all-suites.sh` GREEN, 29 files | Retry read in section 5 | CONFIRMED (offline halves only; live halves NOT REACHED) |
+
+## 7. Verdict (loop 3)
+
+**FAIL / FIX FIRST**, same as loop 2: no source changed and every loop-2 reproducer still fails (guard 54, e2e 1,
+digest/delimiter/metadata 27, re-sync bound 1). The suites the builder owns are GREEN and tsc is clean.
+
+**Facts OFF, answered:** not possible today without a code change (no switch). The change is small and local (one flag
+on the facts loop in `ingestTrinnexSource`, the same flag on the fact read, a decision on the facts main's unguarded
+extractor already stored). Digest generation and the action-item copy do not depend on the facts loop, so they keep
+working with it skipped. A facts-OFF ship would still carry: loop-2 defects 6 and 10 (digest list parsing / edge
+cases), 7 (action re-sync bound), 8 (metadata lines copied as action items), 9 (look-alike delimiters / NEL), plus the
+NEW design gap in section 4 (digest content is checked only for "a real stamp exists": contradicting, misattributed,
+health and injected content is stored and presented as cited), and the section-5 observation that a Failed meeting's
+partial passages stay searchable.
