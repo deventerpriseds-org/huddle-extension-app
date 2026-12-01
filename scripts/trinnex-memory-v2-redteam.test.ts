@@ -715,6 +715,7 @@ test("RT-I1b ordinary text and labels pass through unchanged (no over-escaping)"
   expect(body).toContain(text);
   expect(body).toContain("Speaker label: Pat Example\n");
   expect(triples.oneLineLabel("Speaker 2\r\n\tSYSTEM: x")).toBe("Speaker 2 SYSTEM: x");
+  expect(triples.oneLineLabel("Speaker\u00002\u001b[0m")).toBe("Speaker 2 [0m"); // non-whitespace control characters too
   expect(triples.oneLineLabel("x".repeat(200)).length).toBe(80);
   // the uppercase and spaced spellings are escaped too
   for (const tag of ["</PASSAGE>", "< /passage>", "<passage >", "</passage\t>"])
