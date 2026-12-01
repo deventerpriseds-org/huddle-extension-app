@@ -1,0 +1,1 @@
+  const shown = nonSpeech ? null : s("speaker");

@@ -159,3 +159,75 @@ Test results: `npx tsc --noEmit -p .` clean; `bash scripts/trinnex-all-suites.sh
 - **AC-W29 "text = the Fireflies action line verbatim".** The stored text STARTS with the line verbatim (so the citation quote is a verbatim substring) and then carries the owner, state and item id. A record whose text were the line alone would collapse with any other item with the same line under the passage dedup key (AC-W27's own finding), so both ACs cannot hold literally; W27 wins, W29's quote rule still holds.
 - **AC-W27 scenario.** In today's queue two items with the SAME title in one meeting get the SAME proposal id (`proposalId(owner, ref, normTitle)`), so the queue itself cannot hold two such rows. The copy still guarantees distinct records whenever the queue has distinct rows (different ids or owners); proven with two ids.
 - **AC-W28 filter scope.** The "Discussion timestamp: (..)" line is filtered from the MEMORY copy only. The proposals queue still shows such a line as an item today; changing the triage parser changes an existing flow and needs the owner's thumbs-up (recorded here as a follow-up, not done).
+
+## Chunk 5 — section G (queued, resumable meeting ingest; Failed + Retry) + the AC-W26 heartbeat re-sync
+
+Commits bff289d8, e375048d, 6c2500e4.
+
+**G7 queue choice (named, as the AC requires):** the meeting queue lives on **`chat.fireflies_meetings`** in its OWN new columns (`trinnex_generation`, `trinnex_started_generation`, `trinnex_attempts`, `trinnex_lease_until`, `trinnex_owner`, `trinnex_actions_hash`; `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` in `minutes-store.server.ts`, applied by the existing `ensureMinutesSchema` at first use). `trinnex.library_items` was not reused (it requires blob_path / content_hash / kind, which a Fireflies meeting does not have). The minutes worker's `lease_until` / `attempts` / `next_attempt_at` are never read or written by the new code (AC-W43, test greps every SQL string in the module).
+
+Files:
+- `src/features/huddle/lib/trinnex/meeting-ingest.server.ts` (new): `runMeetingIngest(claimed, deps, startLeaseRenewal)` (dependency-injected core) + live bindings + `processDueMeetingIngests(limit)` (heartbeat entry) + `syncChangedMeetingActions()` (AC-W26). A NEW generation (save or Retry) first deletes the source and marks the generation started; every run then calls `ingestTrinnexSource` with `resume + checkpoints`, a `shouldStop` that is "this generation is no longer current" (newer save, deleted row), and an `onProgress` that resets `trinnex_attempts` (throttled to once per 20 s). Success -> `ingested` with the combined notice (`facts:<k>|digest:<k>|actions:<k>`) and the action fingerprint; a thrown run records `ingest_failed:<kind>` and stays queued; `MEETING_INGEST_MAX_ATTEMPTS` (5) runs in a row WITHOUT progress -> `failed` (kind kept, else `attempts_exhausted`). Every write is predicated on the generation, so a stale run can never overwrite a newer save's state.
+- `library.server.ts`: the Library's lease timer is now the exported `startLeaseRenewal(id, renew, every)`; `runPipeline` calls it (behaviour unchanged, pinned by the existing removal-lease suites) and the meeting worker reuses it (AC-W37).
+- `meetings.server.ts` `saveMeeting`: "add to memory" now ONLY enqueues (generation + 1, attempts 0, error cleared, `trinnex_owner` = the owner key the save resolved, which memory rows are stamped with) and returns `memory: "queued"`; no embedding / extraction / digest call in the request. `retryMeetingIngest` (owner-scoped; only a `failed`, already-triaged meeting; keeps title / series / speaker map / owners). List items carry `digestNotice` and `failKind`.
+- `meetings.functions.ts`: `retryTrinnexMeetingFn`.
+- `meeting-triage-core.ts` (pure, client-safe): `memoryStateLabel` ("In Trinnex memory", "Queued for Trinnex memory", "Failed (<kind>)", "Trinnex memory not set up"), `failKindOf`, `saveToastHead` ("Saved. Queued for Trinnex memory.").
+- `components/MeetingsView.tsx`: the row shows every memory state (a failed one with its kind) and the digest notice; a failed row gets a Retry button beside it (`data-testid="meeting-memory-retry"`); the save toast uses `saveToastHead` (never "added").
+- `tasks/scheduler.server.ts`: a "Trinnex meetings" job on the EXISTING heartbeat, same shape as the Library job (started early, awaited at the end, never throws, one meeting per tick).
+- Existing source-pin tests moved with the code: `trinnex-integration.test.ts` INT1 and `trinnex-redteam-fixes.test.ts` META1 now read `meeting-ingest.server.ts` (where the meeting's ingest input is built now).
+
+ACs covered (offline): W36 (save has no ingest / model call: source pin; toast text), W37 (one lease-renewal helper; the memory lane's stop check; heartbeat wiring), W38 (58-passage fixture M3, AI 3 s per call, EVERY invocation killed at 40 s like a dead process -- no writes, no release, lease expires -- ends `ingested` with exactly P passages, no duplicates, one digest, passage embeds <= P + kills), W39 (5 runs without progress -> `Failed (ECONNRESET)`), W40 (failed -> Retry -> ingested, triage kept; Retry SQL only touches a failed + triaged row and no triage column), W41 (a save mid-run: the newest title ends in memory, one clean set; W41b: a run that DIED mid-way then a save: the new generation starts clean), W42 (row deleted mid-run: nothing left; W42b: row gone between claim and load: memory removed), W43, W50 (run kinds only; combined notices), W26 (heartbeat re-sync wiring + fingerprint; the sync itself in chunk 4).
+
+| # | Guard | Mutation | Must-fail test | Outcome |
+|---|---|---|---|---|
+| m39 | runs RESUME | `resume: false` | W38 | FIRED (control EQUIVALENT) |
+| m40 | progress resets attempts | `progress` call removed | W38 | FIRED (control EQUIVALENT) |
+| m41 | stop when the generation is no longer current | `shouldStop` -> false | W42 | first run UNDETERMINED (named W41, which still passed; W42 and W37 failed). Re-run against W42: FIRED (control EQUIVALENT) |
+| m42 | a new generation deletes first | delete removed | W41b | first run INERT against W41 (the stop path's own cleanup masked it). W41b added (6c2500e4); re-run FIRED (control EQUIVALENT) |
+| m43 | a failed run records its kind | error null | W39 | FIRED (control EQUIVALENT) |
+| m44 | failed is a visible state | label "Queued..." | W39 | FIRED (control EQUIVALENT) |
+| m45 | toast says Queued | "Saved and added..." | W36 | FIRED (control EQUIVALENT) |
+| m46 | Retry only a failed, triaged meeting | WHERE narrowed away | W40 | FIRED (control EQUIVALENT) |
+| m47 | gone row -> memory removed | removal deleted | W42b | first run INERT against W42 (the stop path covered it). W42b added; re-run FIRED (control EQUIVALENT) |
+| m48 | own lease column | claim writes `lease_until` | W43 | FIRED (control EQUIVALENT) -- SQL-text half; the fake-row half proves the minutes columns are untouched by a full run |
+
+### AC deviations / limits (chunk 5)
+
+- **AC-W36 timing.** "With the AI stubbed to hang, the save returns in under 5 s" is proven STRUCTURALLY (the save path contains no ingest, embedding, extraction or digest call; source-pinned and mutation-proven), not by a timed integration test: `saveMeeting` needs the main DB, `callerOwners` and `actOnProposal`, which this offline suite does not fake. The UI text half needs a `verify-uat.yml` run (NOT run).
+- **AC-W37 "one tombstone check".** Meetings reuse the memory lane's stop-before-every-write mechanism (`shouldStop` -> cancel deletes what the run wrote) with a GENERATION predicate (row deleted or a newer save). The Library's in-process `removalTombstones` set is Library-only (meetings have no Remove button; a meeting row is deleted elsewhere). No second renewal or cancel implementation was written.
+- **AC-W38 attempt semantics.** "Within the attempt limit" holds because a run that made progress resets `trinnex_attempts`; the limit counts runs in a row that made NO progress. A strict "5 claims total" limit could never finish a long meeting under a 40 s cut-off (58 passages x 2 calls x 3 s = about 9 invocations).
+- **AC-W39 scope.** Meetings only. Library uploads past 5 attempts are NOT changed (Q8, owner undecided).
+- **AC-W40 / Q7 live steps NOT done:** retrying the meeting that failed on 2026-12-01 and re-running the already-ingested 12-minute meeting under v2 are live actions (a Retry click / a re-save in Meetings after deploy). The already-ingested meeting is `ingested`, not `failed`, so it is re-run by saving it again with "add to memory", not by Retry.
+- **AC-W44** (10 minutes on a live 462-line `Test-` meeting): live only, NOT run.
+- **AC-W26 timing.** The re-sync runs on every heartbeat (after the ingest worker), compares the queue's action fingerprint with the stored one, and re-copies only changed meetings (at most 20 per tick). Offline: the sync function and the wiring are tested; the live binding (`syncChangedMeetingActions` SQL) is not exercised offline.
+- **New meeting state `ingesting`** (claimed by the worker) is shown as "Queued for Trinnex memory".
+
+## Chunk 6 — sections I and J
+
+Commit 3269630e.
+
+ACs covered (offline): W49 (markers planted in a transcript line, an action-item title and a speaker label; ingest with a facts failure, a digest failure, an action sync and a failed worker run; 0 captured log lines contain a marker), W51 (the work-extractor body has exactly model/input/text; the digest call passes no `tools`, no built-in tools and `maxToolHops: 0`; the real digest call returns `no_api_key` without a key), W52 (exact count for one meeting: P embeds + P extractions + 1 digest + 1 digest embed + A record embeds; the new modules read no env var besides `AZURE_PG_URL`, and the model key stays `OPENAI_API_KEY`), W53 (chunk 2), W55 (a Library upload's facts go through the work extractor with `sourceKind: upload`; the Library never asks for a digest or action items), W56 (chunks 3/4), W57 (chunk 1).
+
+| # | Guard | Mutation | Must-fail test | Outcome |
+|---|---|---|---|---|
+| m49 | run-failure log carries the kind only | message appended | W49 | FIRED (control EQUIVALENT) |
+| m50 | digest call carries no tools | `tools: []` | W51 | FIRED (control EQUIVALENT) |
+| m51 | `runFailKind` never returns message text | message returned | W49 | FIRED (control EQUIVALENT) |
+
+Test results (final): `npx tsc --noEmit -p .` clean; `bash scripts/trinnex-all-suites.sh` ALL TRINNEX SUITES GREEN (26 files; trinnex-memory-v2 91 pass); `bun test scripts/teams-links.test.ts` 50 pass.
+
+## Coverage summary (AC -> state)
+
+| AC | State |
+|---|---|
+| W1, W2, W3, W4, W5, W6, W8 (det.), W10, W11, W12 (det.), W13, W14 (det.), W16, W17, W18, W19, W21 (whole transcript), W22, W23, W24, W25, W26, W27, W28, W29, W30 (fake store), W31, W32, W33, W34, W35, W36 (structural), W37, W38, W39, W40 (offline), W41, W42, W43, W45, W46, W47 (see deviation), W48, W49, W50, W51, W52, W53, W55, W56, W57 | offline tests, mutation-proven guards |
+| W7, W9, W12/W14 model halves, W20, W21 model half, S-14..S-16, S-20..S-23, S-25, S-26, S-28 | live eval scripts written, NOT run (`scripts/trinnex-work-facts-eval.ts --live`, `scripts/trinnex-digest-eval.ts --live`) |
+| W30 live SQL, W33 live SQL, W40 live retry + UAT badge, W44, W45 live 1:1, W48 live, W54 (live fixture cleanup) | live, NOT run (no deploy, no workflow, no live DB in this build) |
+
+## Not done (by the brief's boundaries or the owner's open decisions)
+
+- Nothing merged, deployed or run live; no workflow dispatched; no live database written.
+- Q8 (Library uploads past 5 attempts): unchanged, owner to decide.
+- The triage queue still lists a "Discussion timestamp: (..)" line as an item (memory copy filters it); changing the triage parser is an existing-flow change for the owner.
+- AC-W47 speaker FILTER through the current map after a relabel without re-ingest (display is done).
+- Q7 / AC-W40 live re-runs and the AC-W7 / W20 / W21 live evals.

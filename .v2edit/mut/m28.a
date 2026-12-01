@@ -1,0 +1,1 @@
+  if (row.state === "delegated") return (row.assignee ?? "").trim() || null;

@@ -1,0 +1,1 @@
+  const safe = text.replace(/<(\/?)passage>/gi, "&lt;$1passage>");

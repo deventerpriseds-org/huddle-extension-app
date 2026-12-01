@@ -1,0 +1,1 @@
+          subject: map ? displayFactSubject(f.subject, map) : f.subject,

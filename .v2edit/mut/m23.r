@@ -1,0 +1,1 @@
+    metadata: { ...sourceMetadata(input, owner), kind: "digest", speaker: "Speaker 1", speaker_label: null, at: null, page: null },

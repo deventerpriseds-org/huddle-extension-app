@@ -1,0 +1,1 @@
+      console.info(`[trinnex-meeting-ingest] gone meeting=${m.meetingId}`);

@@ -1,0 +1,1 @@
+  const own = validStamps.get(secs) ?? m[1];

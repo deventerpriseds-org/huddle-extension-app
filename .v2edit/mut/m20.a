@@ -1,0 +1,2 @@
+  const own = validStamps.get(secs);
+  if (!own) return null;

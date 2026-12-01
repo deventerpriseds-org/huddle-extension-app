@@ -1,0 +1,1 @@
+  const shown = nonSpeech ? null : label && speakerMap ? displaySpeaker(label, speakerMap) : s("speaker");

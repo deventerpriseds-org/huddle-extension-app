@@ -1,0 +1,1 @@
+  if (PERSONAL_DETAIL_RE.test(`${subject} ${predicateRaw} ${object}`)) return "personal";

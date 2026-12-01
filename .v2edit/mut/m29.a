@@ -1,0 +1,1 @@
+  return `${head}\nOwner: ${r.ownerLabel}. State: ${r.state}. Item: ${r.proposalId}`;

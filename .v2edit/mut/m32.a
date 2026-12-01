@@ -1,0 +1,1 @@
+  const stale = have.filter((r) => !want.has(r.text)).map((r) => r.id);

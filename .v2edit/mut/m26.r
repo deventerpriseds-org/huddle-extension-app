@@ -1,0 +1,1 @@
+  const kind = stored.slice("facts:".length);

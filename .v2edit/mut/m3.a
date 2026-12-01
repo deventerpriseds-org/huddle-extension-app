@@ -1,0 +1,1 @@
+  if (!objectSupported(object, ctx.passageText)) return "unsupported";

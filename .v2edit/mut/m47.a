@@ -1,0 +1,2 @@
+      await deps.removeMemory(m.meetingId, m.ownerEmail);
+      console.info(`[trinnex-meeting-ingest] gone meeting=${m.meetingId}`);

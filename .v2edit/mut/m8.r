@@ -1,0 +1,2 @@
+      speakerLabel: null,
+      sourceDate: day,

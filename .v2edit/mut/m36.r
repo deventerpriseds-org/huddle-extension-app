@@ -1,0 +1,1 @@
+  if (input.actionItems && chunkIds.size > 0) {

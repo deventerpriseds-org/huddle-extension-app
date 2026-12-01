@@ -1,0 +1,2 @@
+  if (!isWorkCategory(raw.category)) return "category";
+  const category = raw.category;

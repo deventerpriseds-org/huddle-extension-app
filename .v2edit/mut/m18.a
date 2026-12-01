@@ -1,0 +1,1 @@
+    where += ` AND lower(c.metadata->>'speaker') = lower($${params.length})`;

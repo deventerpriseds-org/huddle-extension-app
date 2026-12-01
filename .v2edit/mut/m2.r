@@ -1,0 +1,1 @@
+  const category = (isWorkCategory(raw.category) ? raw.category : "decision") as WorkFactCategory;

@@ -1,0 +1,1 @@
+  return memory === "queued" ? "Saved and added to Trinnex memory." : "Saved.";

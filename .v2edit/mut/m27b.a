@@ -1,0 +1,1 @@
+  return MINE_STATES.includes(row.state) ? ownerName : null;

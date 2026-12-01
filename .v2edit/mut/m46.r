@@ -1,0 +1,1 @@
+      WHERE meeting_id = $1 AND owner_email = ANY($2::text[])

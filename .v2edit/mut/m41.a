@@ -1,0 +1,1 @@
+      shouldStop: async () => !(await deps.isCurrent(m.meetingId, m.generation)),

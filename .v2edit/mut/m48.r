@@ -1,0 +1,1 @@
+    SET lease_until = now() + interval '3 minutes', trinnex_attempts = trinnex_attempts + 1,

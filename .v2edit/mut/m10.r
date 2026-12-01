@@ -1,0 +1,1 @@
+    if (last && last.speaker === speaker && last.text.length

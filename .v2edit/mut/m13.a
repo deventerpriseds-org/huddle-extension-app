@@ -1,0 +1,1 @@
+    const factHits = factRows.filter((f) => live?.has(f.source));

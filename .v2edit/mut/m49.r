@@ -1,0 +1,1 @@
+    console.error(`[trinnex-meeting-ingest] run failed meeting=${m.meetingId} kind=${kind} msg=${(e as Error)?.message}`);

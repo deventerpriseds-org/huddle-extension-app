@@ -1,0 +1,1 @@
+      if (!input.resume && !input.checkpoints) return; // only the queued (resumable) path keeps a per-passage marker

@@ -1,0 +1,1 @@
+  if (input.digest && kind === "transcript" && chunkIds.size > 0) {
