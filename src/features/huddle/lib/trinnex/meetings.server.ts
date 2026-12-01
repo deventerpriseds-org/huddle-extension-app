@@ -12,7 +12,7 @@ import type { Pool } from "pg";
 import { getSharedPool } from "../db/shared-pool.server";
 import { ensureMinutesSchema } from "../fireflies/minutes-store.server";
 import { normName, suggestNames, type NameSuggestion } from "./names";
-import { factsFailReason, factsFailureNotice } from "./library-core";
+import { factsFailReason, factsFailureNotice, ingestFailKind } from "./library-core";
 import {
   canRemovePerson,
   cleanPersonName,
@@ -367,6 +367,7 @@ export async function saveMeeting(caller: Caller, input: SaveInput): Promise<Sav
   let memory = "skipped";
   let factsError: string | null = null;
   let ingestKind: string | null = null;
+  let failKind: string | null = null;
   if (input.addToMemory) {
     const mem = await import("./memory.server");
     if (!mem.trinnexConfigured()) {
@@ -406,7 +407,9 @@ export async function saveMeeting(caller: Caller, input: SaveInput): Promise<Sav
         // the ai-quota alert by the memory lane); record it on the meeting instead of a bare "ingest_failed".
         const k = (e as { kind?: unknown })?.kind;
         if (typeof k === "string" && /^[a-z0-9_ ]{1,64}$/i.test(k)) ingestKind = k;
-        console.error("[trinnex-meetings] ingest failed", ingestKind ?? code(e, "ingest_failed"));
+        // 2026-12-01: a non-embedding failure records its KIND too (never the message), so a failed save says why.
+        failKind = ingestKind ?? ingestFailKind(e);
+        console.error("[trinnex-meetings] ingest failed", failKind);
         notes.push(
           ingestKind === "no_api_key"
             ? "Saved, but not added to Trinnex memory: the AI key is not set."
@@ -420,7 +423,7 @@ export async function saveMeeting(caller: Caller, input: SaveInput): Promise<Sav
       .query(`UPDATE chat.fireflies_meetings SET trinnex_state = $2, trinnex_error = $3, updated_at = now() WHERE meeting_id = $1`, [
         input.meetingId,
         memory,
-        memory === "failed" ? (ingestKind ? `ingest_failed:${ingestKind}` : "ingest_failed") : factsError,
+        memory === "failed" ? `ingest_failed:${failKind ?? "error"}`.slice(0, 80) : factsError,
       ])
       .catch(() => {});
   }

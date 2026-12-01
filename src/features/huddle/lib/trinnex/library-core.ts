@@ -94,6 +94,23 @@ export const FACTS_QUOTA_TEXT = "Facts not extracted: AI quota exhausted";
 export const FACTS_NO_KEY_TEXT = "Facts not extracted: AI key not set";
 export const isQuotaKind = (kind: string | null | undefined): boolean => /insufficient_quota/.test(kind ?? "");
 export const factsFailReason = (kind: string): string => `facts:${kind}`.slice(0, 80);
+/**
+ * Pure (2026-12-01): the KIND of an ingest failure that is not an embedding error, for chat.fireflies_meetings
+ * .trinnex_error and the log. Never the message text (it can carry content); the message is only matched for a
+ * timeout / connection word. Order: a Postgres or Node error code ("57014", "ECONNRESET"), then a named error
+ * class ("TrinnexNotConfiguredError"), then "timeout" / "connection", else "error".
+ * WHY: a 36-min meeting failed on 2026-12-01 and stored only "ingest_failed", so the cause was unknowable.
+ */
+export function ingestFailKind(e: unknown): string {
+  const c = (e as { code?: unknown } | null)?.code;
+  if (typeof c === "string" && /^[A-Za-z0-9_]{2,32}$/.test(c)) return c;
+  const n = (e as { name?: unknown } | null)?.name;
+  if (typeof n === "string" && n !== "Error" && /^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(n)) return n;
+  const m = e instanceof Error ? e.message : typeof e === "string" ? e : "";
+  if (/time(d)?\s?out/i.test(m)) return "timeout";
+  if (/connect|terminat|socket|ECONN/i.test(m)) return "connection";
+  return "error";
+}
 /** The owner-facing notice for a stored fact failure, or null when facts were extracted. Used by the Library and
  *  Meetings items alike. */
 export function factsFailureNotice(stored: string | null | undefined): string | null {
