@@ -420,6 +420,54 @@ Results: redteam 63 pass; ALL TRINNEX SUITES GREEN; tsc clean.
 | m81 | digest stores its labels | `speaker_labels` removed | RT-D3b | FIRED (control EQUIVALENT) |
 | m82 | addendum: labels only | "first name or" | RT-D3b | FIRED (control EQUIVALENT) |
 
+### Chunk 6 — RT-I1 passage delimiting, commit b03256d3 (+ RT-I1b control characters)
+
+`rag/triples.server.ts` `workFactsUserContent` (the WORK extractor only; the personal request body is untouched, W1
+golden green): the `<` of ANY spelling of a passage tag inside the data is escaped (`PASSAGE_TAG_START`:
+`<(?=\s*\/?\s*passage\b)`, case-insensitive: `</passage >`, `</ passage>`, `< /PASSAGE>`, `</passage\t>`); the speaker
+label (a participant's display name) goes through `oneLineLabel`: control characters and line breaks -> spaces, every
+`<` escaped, whitespace collapsed, at most 80 characters. Ordinary text ("passages", `<b>`, "3 < 4") is unchanged.
+
+| RT | Test now passing |
+|---|---|
+| RT-I1 x3 (moved verbatim) | space inside the closer; space after the slash; a label carrying a newline + closer + "SYSTEM:" |
+| (new) no over-escaping; other spellings; control characters; cap | RT-I1b |
+
+| # | Guard | Mutation | Must-fail test | Outcome |
+|---|---|---|---|---|
+| m83 | any spelling of the tag escaped | exact-tag regex restored | RT-I1 "space inside the closing tag" | FIRED (control EQUIVALENT) |
+| m83b | same | same | RT-I1 "space after the slash" | FIRED (control EQUIVALENT) |
+| m84 | label is one plain line | raw label | RT-I1 label row | FIRED (control EQUIVALENT) |
+| m85 | control characters -> spaces | replace removed | RT-I1b | INERT, behaviourally equivalent for its strings (`\s+` already covers CR/LF/tab and U+2028/9). A NUL + ESC row added |
+| m85b | same | same | RT-I1b (with the NUL/ESC row) | FIRED (control EQUIVALENT) |
+
+`scripts/redteam-v2/` is now empty and removed; `REDTEAM-trinnex-memory-v2.md`'s EVIDENCE line says where each probe
+moved.
+
+### Fix round 1 summary (each RT id)
+
+| RT | Verdict | Commit | Test (suite) |
+|---|---|---|---|
+| RT-G1, G2, G3 | fixed | f5936e34 | RT-G1..G3 (+ RT-G-neg) in `scripts/trinnex-memory-v2-redteam.test.ts` |
+| RT-G4, G5, G6, G11 | fixed (deterministic backstops; the prompt stays the first line) | f5936e34 | RT-G4, G5, G6, G11 |
+| RT-G7 | fixed | f5936e34 (+ e039464f positive) | RT-G7.1..6, RT-G-neg vocabulary |
+| RT-G8, G9, G10 | fixed | f5936e34 | RT-G8, RT-G9 x3, RT-G10 x3 |
+| RT-R1 | fixed (also closes the chunk-2 AC-W47 deviation) | f4feb94b (+ RT-R1e) | RT-R1, R1b..R1e |
+| RT-Q1 | fixed | 59326685 | RT-Q1, RT-Q1b |
+| RT-Q3 | fixed | 59326685 | RT-Q3 in `scripts/trinnex-memory-v2-redteam-resync.test.ts` |
+| RT-N1 | partly fixed: the re-sync never deletes records outside the read window; a NEW generation of a meeting whose rows all fell outside it still gets no records (needs a per-meeting queue query) | 59326685 | RT-N1, N1b (main), RT-N1c, N1d (resync file) |
+| RT-Q2 | fixed | 60fa50b5 (+ RT-Q2d) | RT-Q2, Q2b..Q2d |
+| RT-D1, D2 | fixed | d32e96f3 | RT-D1, D1b, D2, D2b |
+| RT-D3 | fixed by labels + read-time `speakerNames` (no extra model call); fixture adapted (below) | d32e96f3 | RT-D3, RT-D3b |
+| RT-I1 | fixed | b03256d3 | RT-I1 x3, RT-I1b |
+| RT-N2 | not in this round's brief (inference row, untested) | -- | -- |
+
+Final state: `bun test scripts/trinnex-memory-v2-redteam.test.ts` 67 pass; `...-redteam-resync.test.ts` 3 pass;
+`scripts/trinnex-memory-v2.test.ts` 91 pass; `bash scripts/trinnex-all-suites.sh` ALL TRINNEX SUITES GREEN (28 files);
+`npx tsc --noEmit -p .` clean; personal golden (W1) green. Offline only: NOT merged, NOT deployed, no workflow run,
+no live data touched; the live evals (AC-W7, W20, W21) were not run and would be the measure of the prompt-side
+halves (RT-G6/G11 model-first, RT-D3 name inference).
+
 ### Disputed findings
 
 - **RT-D3 fixture (not its assertions).** The red-team test hard-coded a stored digest reading "Pat proposed option B",
