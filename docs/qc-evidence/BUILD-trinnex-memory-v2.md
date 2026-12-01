@@ -291,3 +291,40 @@ TRINNEX SUITES GREEN; `npx tsc --noEmit -p .` clean; W1 personal golden green (p
 | m61b | "within ..." relative | `within` removed | RT-G10 "within two weeks" | FIRED (control EQUIVALENT) |
 | m62 | another speaker's label is a guess | loop body removed | RT-G-neg subject helper | FIRED (control EQUIVALENT) |
 
+### Chunk 2 — RT-R1 speaker filter follows the CURRENT map, commits f4feb94b + RT-R1e
+
+`memory.server.ts` `searchTrinnex`: `loadCatalog` also collects each source's voices (ORIGINAL label = `speaker_label`,
+else the stored `speaker`; which field holds it; the ingest-time name). After the single live lookup, each catalog
+entry's `speakers` are the names shown NOW (`voiceName`: the label through the source's CURRENT map, or the ingest
+name when no map came back -- the same rule as `citationFor`). The resolved speaker is turned into the voices whose
+current name it is: facts are filtered by `(c.source || '|' || lower(COALESCE(speaker_label, speaker))) = ANY($n)`,
+passages by one `searchChunks` per distinct (field, label) limited to the sources where that label is that person now
+(usually one call), merged by score, top 8. No model call; no change when no speaker filter is given.
+
+This removes the AC-W47 deviation recorded in chunk 2 above: after a re-map WITHOUT re-ingest, the new name now finds
+the speaker's passages and facts, and the old name no longer does.
+
+| RT | Fix | Test now passing |
+|---|---|---|
+| RT-R1 | old name no longer resolves after a re-map | RT-R1 (moved verbatim) |
+| (new) | new name finds passages + facts without re-ingest | RT-R1b |
+| (new) | two meetings' "Speaker 2" are different people | RT-R1c |
+| (new) | one person under different labels in two meetings | RT-R1e |
+| (new) | no map came back: the ingest-time name still filters (unchanged behaviour) | RT-R1d |
+
+Existing tests changed to the new clause (not weakened): `scripts/trinnex-memory-v2.test.ts` W47 now pins the
+label-key clause and its `[source|pat example]` parameter instead of the ingest-name equality;
+`scripts/trinnex-integration.test.ts`'s fake pool parses the new clause (its C7 owner-isolation test still runs a
+speaker-filtered search). FIL2 (`trinnex-memory.test.ts`, passage filter through metadata `speaker`) is unchanged and
+green: a row with no `speaker_label` is matched on `speaker` as before.
+
+Results: redteam suite 49 pass; ALL TRINNEX SUITES GREEN; tsc clean.
+
+| # | Guard | Mutation | Must-fail test | Outcome |
+|---|---|---|---|---|
+| m63 | catalog speakers = current names | recompute disabled | RT-R1 | FIRED (control EQUIVALENT) |
+| m64 | chosen voices by current name | ingest name compared | RT-R1b | FIRED (control EQUIVALENT) |
+| m65 | fact filter by voice keys | clause disabled | RT-R1c | FIRED (control EQUIVALENT) |
+| m66 | per-label passage search limited to its own sources | all selected sources | RT-R1c | INERT, behaviourally equivalent there (the selection already narrowed to one meeting). RT-R1e added (same person, different labels in two meetings) |
+| m66b | same | same | RT-R1e | FIRED (control EQUIVALENT) |
+
