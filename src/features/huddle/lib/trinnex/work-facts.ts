@@ -164,7 +164,7 @@ export function objectSupported(object: string, passage: string, sourceDate?: st
 export function plainText(s: string): string {
   return String(s ?? "")
     .normalize("NFKC")
-    .replace(/[​-‏⁠-⁤﻿­]/g, "");
+    .replace(/[\u200b-\u200f\u2060-\u2064\ufeff\u00ad]/g, "");
 }
 
 /** Pure: the passage's sentences: a line break, or . ! ? ; followed by a space, ends one ("2.4m" stays whole). */
@@ -188,10 +188,10 @@ interface Tok {
 
 /** Pure: the words and clause marks of one sentence. */
 function tokensOf(sentence: string): Tok[] {
-  const t = plainText(sentence).replace(/(\d),(?=\d{3}\b)/g, "$1⁣");
+  const t = plainText(sentence).replace(/(\d),(?=\d{3}\b)/g, "$1\u2063");
   const out: Tok[] = [];
-  for (const m of t.matchAll(/\d+(?:⁣\d{3})*(?:\.\d+)?[\p{L}]*|[\p{L}\p{N}]+(?:['’][\p{L}]+)*|[,:()—–]/gu)) {
-    const raw = m[0].replace(/⁣/g, "");
+  for (const m of t.matchAll(/\d+(?:\u2063\d{3})*(?:\.\d+)?[\p{L}]*|[\p{L}\p{N}]+(?:['’][\p{L}]+)*|[,:()—–]/gu)) {
+    const raw = m[0].replace(/\u2063/g, "");
     if (/^[,:()—–]$/.test(raw)) {
       out.push({ w: raw, raw, punct: true, at: m.index ?? 0 });
       continue;
