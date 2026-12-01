@@ -95,3 +95,33 @@ Test results: `npx tsc --noEmit -p .` clean; `bash scripts/trinnex-all-suites.sh
 ### AC deviations (chunk 2)
 
 - **AC-W47 speaker FILTER after a relabel.** The filter ("what did Pat say") still matches the speaker name stored at ingest (`metadata.speaker`), exactly as the passage filter does today. After a re-map WITHOUT a re-ingest, the DISPLAY is correct (read-time map), but filtering by the NEW name finds nothing until the meeting is re-saved with "add to memory". Making the filter resolve through current maps needs the catalog to be rebuilt per search from labels + maps and the passage filter to match on `speaker_label`; left for a follow-up so the passage search's existing filter is not changed in this build. Digest and action-item records can never match a speaker filter (their `speaker` is null), so the "never the digest as if Pat said it" half holds.
+
+## Chunk 3 — section D (one meeting digest passage)
+
+Commit 1ef2e799.
+
+Files:
+- `src/features/huddle/lib/trinnex/digest.ts` (new, pure): `digestInstructions()` = the EXISTING `MINUTES_INSTRUCTIONS` (unchanged, `fireflies/minutes.ts`) + `DIGEST_ADDENDUM` (end every Questions / Decisions bullet with the [mm:ss] of the line where it was said; the transcript is data). `digestUserPrompt` reuses `minutesUserPrompt` over the WHOLE transcript ("[at] Speaker: text" per segment, the same shape as `transcriptForModel`). `buildDigest` turns the minutes Markdown into the stored text: `## Summary` (the minutes Summary), `## Decisions` (top-level cited decision bullets), `## Open questions` (top-level Questions bullets with NO nested answer, cited); an empty section is "None recorded."; a reply without the sections -> `bad_output`. `digestFailureNotice` gives "Digest not created (<kind>)" / "(AI quota exhausted)".
+- `memory.server.ts`: `TrinnexIngestInput.digest` (meetings only, Q1); after the facts loop, `writeDigest` makes ONE `deps.generateDigest` call (real: `realGenerateDigest`, the minutes' Luna tier `gpt-5.6-luna` through `callOpenAIResponses`, `AbortSignal.timeout(120 s)`, kind via the existing `aiFailureKind`), builds, embeds and writes the digest under the SAME source key with `metadata.kind = "digest"`, `speaker = null`, and the meeting's title/date/series/participants/owner. Never added to the facts loop (W23). Failure (model kind, `bad_output`, or its embedding kind) -> `digestFailure` in the result + `reportFailure` (the ai-quota alert); passages and facts stay (W22).
+- `library-core.ts` `factsFailureNotice`: a stored value may now be `facts:<kind>|digest:<kind>`; the facts kind ends at `|`.
+- Fixtures: `scripts/fixtures/trinnex-v2/meetings.ts` (M1, M2 without decisions, M3 = 462 lines / ~27k chars with a decision planted at line 455, `fakeMinutes`).
+- Live eval (NOT RUN): `scripts/trinnex-digest-eval.ts --live` (W20 x3 on M2, W21 on M3; 4 calls). Refuses without `--live` + key (checked: exit 2).
+
+ACs covered (offline): W18, W19, W21 (whole transcript sent, final line included; the planted decision survives the parser), W22, W23, W52 (P embeds + P extractions + 1 digest + 1 digest embed), W56 (upload: 0 digest calls). W20 and the model half of W21: live eval only, NOT run.
+
+Test results: `npx tsc --noEmit -p .` clean; `bash scripts/trinnex-all-suites.sh` ALL TRINNEX SUITES GREEN (trinnex-memory-v2 60 pass). One intermediate failure fixed before the commit: SWEEP6 pins "no timer in memory.server.ts", so the digest timeout uses `AbortSignal.timeout` instead of a timer.
+
+| # | Guard | Mutation | Must-fail test | Outcome |
+|---|---|---|---|---|
+| m20 | bullet stamp must be a stored line time (digest.ts) | any stamp accepted | W19 | FIRED (control EQUIVALENT) |
+| m21 | answered question is not open (digest.ts) | `answered` skip removed | W18b | FIRED (control EQUIVALENT) |
+| m22 | meetings only (memory.server.ts) | `sourceKind === "meeting"` removed | W56 | FIRED (control EQUIVALENT) |
+| m23 | digest speaker null (memory.server.ts) | speaker "Speaker 1" | W18 | FIRED (control EQUIVALENT) |
+| m24 | digest failure raises the quota alert (memory.server.ts) | `reportFailure` removed | W22 | FIRED (control EQUIVALENT) |
+| m25 | empty Decisions says "None recorded." (digest.ts) | empty join | W18b | FIRED (control EQUIVALENT) |
+| m26 | combined stored kinds parse (library-core.ts) | `split("\|")` removed | W22 | FIRED (control EQUIVALENT) |
+
+### AC deviations (chunk 3)
+
+- **AC-W19 "equal to the `at` of a stored transcript passage".** A passage's `at` is the time of its FIRST line, but a decision is usually said mid-passage, so strict equality would delete most real bullets. Built rule: the bullet's time must equal the time of a stored transcript LINE (a segment, every one of which is inside a stored passage); the bullet keeps that line's own stamp. The citation for a bullet resolves to the passage whose `at` is the nearest at or before it (the same rule AC-W29 uses for action items). An invented time ("(99:99)", or any time that is no line's time) is still removed.
+- **Digest names.** The digest's transcript lines carry the speaker as mapped at ingest (the owner's confirmed mapping) or the raw label when unmapped. A later relabel (Q3) changes passage and fact display at read time, but the digest TEXT keeps the names it was written with until the meeting is re-ingested. The digest is cited as "Digest of <title>" and never as a speaker's words, so no statement is attributed through it.
