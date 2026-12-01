@@ -5616,3 +5616,13 @@ tagged as action needed category" (old-category recovery dropped).
 - [ ] OWNER DECISION (not changed): verifier D1 -- the Library server fns trust the caller email the browser sends (app-wide identity model, inherited; fireflies/minutes.functions.ts already verifies an Entra idToken). Changing it is app-wide existing behaviour -> needs owner thumbs-up.
 - Verifier loop 3 (branch claude_verify-teams-links-3): R1/R4/R5/R7/R8 FIXED, R2/R3 PARTIAL -> F1 (unquoted-attr href smuggle), F2 (tag-name backtracking), F3 (NUL in names), F4 ('/>' loses name) fixed next commit (tests X1-X4, X1 mutation FIRED). Probes: loop2 16/16, loop3 10/11.
 - [ ] BACKLOG (low, contrived): F5 -- the HTML-comment strip ignores tag boundaries, so `<a title="<!--" ...>` ... `<a title="-->" ...>` loses the first link (src/features/huddle/lib/external-feeds/teams-links.ts stripQuoted).
+
+## ACT:schedule-split-move-bottom -- Schedule This Week split + Move to bottom + Iris priorities (2026-11-30) -- SHIPPED, NOT owner-confirmed live
+- Owner: "go with A, also, the priorities i provided iris in a text this morning didnt take precedence ... there is only a move up button not a move to the top or bottom button".
+- [x] A: ★ This Week (= Priorities tab) vs Due this week (no star, due day). #309 merged 08d87171, deploy 46553568333 SUCCESS.
+- [x] Move to bottom in the This Week ⋮ menu (Move to top was #306).
+- [x] Root cause found (create_huddle_tasks could not star; evidence journey public.tasks + azure-pg-query 46552555427) and fixed (optional `priority` flag). Mutation m1-m7 all FIRED (control EQUIVALENT).
+- [x] The 10 priorities from the 00:11 text starred in journey before tonight's 05:00 UTC build.
+- [x] Live UAT 46554560402 10/10 (390x844): 11 starred rows match the Priorities tab, 7 due rows with day + no star, Move to bottom in menu.
+- [ ] Owner confirms live (tomorrow's schedule built around the new stars; menu + split look right).
+
