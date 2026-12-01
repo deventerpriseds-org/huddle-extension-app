@@ -35,6 +35,9 @@
 - v2 PR #316: verifier loop 1 FAIL -> fix round 2 (structural) -> verifier loop 2 FAIL (51/53 NEW Tier 1 attacks pass acceptWorkFact;
   5/5 areas stored end-to-end; 10% false refusals on work sentences). LESSON: rule-based checks on free text are an arms race --
   each loop closes the tested strings only. Owner decision needed on fact-guard approach (model-judge / quote-first / facts off).
+- Loop 3 (VERIFY-...-3.md): DIGEST is unchecked model output too (cited timestamp exists, wording can contradict it). origin/main ALREADY
+  stores unguarded Trinnex facts (personal prompt, length caps only) -- 1 meeting so far. No facts/digest switch exists yet.
+  Revised recommendation: ship passages + action items + background ingest with facts AND digest OFF; add a second-model checker before on.
 ## Schedule This Week split, Move to bottom, Iris stars named priorities (2026-11-30, #309 MERGED 08d87171, deploy-swa 46553568333 SUCCESS, UAT 46554560402 10/10 at 390x844; NOT owner-confirmed live) -- ACT:schedule-split-move-bottom
 - Schedule tab Up next: "★ This Week" = buildPrioritiesBand verbatim (same rows + tasks.week_order as the Priorities tab, NOT de-duped vs Today/Doing); "Due this week" = unstarred upNext rows, no star, "Due <local day>" from WidgetTaskRow.dueKey. `upNext` kept for old chat snapshots + the agent tool. Test: scripts/schedule-thisweek-split.test.ts.
 - This Week ⋮ menu: "Move to bottom" (band-move.ts "bottom"), shown up to the 3rd row from the end.
