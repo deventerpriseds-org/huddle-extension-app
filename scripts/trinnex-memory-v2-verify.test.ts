@@ -381,6 +381,11 @@ test("R2-F4 a question answered by a nested '+' item is not open", () => {
   const b = dg.buildDigest(minutes("- None recorded.", "- Do we renew the Quarry contract? [04:10]\n    + Yes, for two years."), STAMPS)!;
   expect(b.openQuestions).toBe(0);
 });
+test("R2-F8 a '+' decision is KEPT with its stamp (not only reported as 'Not listed')", () => {
+  const b = dg.buildDigest(minutes("+ We chose the Quarry plan [04:10]"), STAMPS)!;
+  expect(b.decisions).toBe(1);
+  expect(b.text).toContain("- We chose the Quarry plan (04:10)");
+});
 test("R2-F7 an unanswered NUMBERED question is an open question (not silently ignored)", () => {
   const b = dg.buildDigest(minutes("- None recorded.", "1. Do we renew the Quarry contract? [04:10]\n2. Who signs the pilot order? [06:40]"), STAMPS)!;
   expect(b.openQuestions).toBe(2);
