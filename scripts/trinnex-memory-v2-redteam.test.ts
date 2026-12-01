@@ -564,6 +564,14 @@ test("RT-Q2b a digest cut off on every attempt is started at most DIGEST_MAX_ATT
   expect(dgm.digestFailureNotice("digest:interrupted")).toBe("Digest not created (interrupted)");
 });
 
+test("RT-Q2d a run that only re-reaches the digest reports PROGRESS before the call (so it never counts as a run without progress)", async () => {
+  const h = digestRuns(() => "kill");
+  await expect(mem.ingestTrinnexSource(h.input(false))).rejects.toThrow("process gone");
+  let progressed = 0;
+  await expect(mem.ingestTrinnexSource({ ...h.input(true), onProgress: () => void progressed++ })).rejects.toThrow("process gone");
+  expect(progressed).toBeGreaterThanOrEqual(1);
+});
+
 test("RT-Q2c ONE cut-off digest attempt is retried by the next run and the digest is stored", async () => {
   const h = digestRuns((n) => (n === 1 ? "kill" : "ok"));
   await expect(mem.ingestTrinnexSource(h.input(false))).rejects.toThrow("process gone");
