@@ -1,0 +1,51 @@
+# BUILD — Trinnex memory v2 (work facts, retrieval, digest, action items, queued ingest)
+
+<!--
+WHAT:          Build log for docs/qc-evidence/AC-trinnex-memory-v2.md (AC-W1..W57, S-1..S-30, decisions section 7):
+               which ACs each chunk covers, the test command and its result, mutation-proof outcomes, and AC deviations.
+WHY:           Tier 1 build (stores model output as work facts, names owners); written AS THE BUILD GOES so a reclaimed
+               container loses at most one chunk.
+SUPERSEDES:    nothing.
+SUPERSEDED-BY: nothing -- current.
+EVIDENCE:      branch claude/trinnex-rag-autoload-triage-2md7d3; commits named per chunk below; offline tests only
+               (no live DB, no model call, no workflow run, no deploy).
+-->
+
+THIS REPO IS PUBLIC: every name and sentence in the tests and fixtures is invented.
+
+Status: implemented, mechanism verified offline only. NOT merged, NOT deployed, NOT confirmed live.
+
+## Design choices named by the AC
+
+| AC | Choice | Where |
+|---|---|---|
+| AC-W6 category storage | ENCODED in the stored predicate as `<category>: <predicate>` (rag_triples has no category column; the shared DDL is not changed for one lane). One SELECT: `SELECT split_part(predicate, ': ', 1) AS category, count(*) FROM rag_triples WHERE agent_id LIKE 'trinnex:%' GROUP BY 1` | `trinnex/work-facts.ts` `encodePredicate` / `decodePredicate` |
+| AC-W13 / Q3 speaker | The extractor receives the passage's ORIGINAL label (`speaker_label`), never the mapped name; display resolves through the source's CURRENT speaker map at read time (chunk 2) | `memory.server.ts` facts loop; `work-facts.ts` `displaySpeaker` / `displayFactSubject` |
+| AC-W4 wiring | `Deps.extractTriples` in memory.server now points at `extractWorkFactsDetailed` (the WORK extractor); the personal `extractTriples*` functions are untouched and never called from the Trinnex lane | `memory.server.ts` REAL deps |
+
+## Chunk 1 — sections A, B, C (work fact profile, personal path pinned, speaker attribution)
+
+Files:
+- `src/features/huddle/lib/rag/triples.server.ts` — personal `SYSTEM` / `SCHEMA` / `HEURISTIC` / request body unchanged. The fetch + parse transport moved into `postResponses()` (shared by both extractors). Added `WORK_FACT_CATEGORIES` (the 18), `WORK_SYSTEM`, `workFactsUserContent` (speaker label + source date + `<passage>` delimiters, a passage tag inside the data is escaped), `workFactsRequestBody` (no `tools` field), `extractWorkFactsDetailed`.
+- `src/features/huddle/lib/trinnex/work-facts.ts` (new, pure) — `acceptWorkFact` guard: category in the list (W6) -> caps (W10) -> personal health/family regex backstop (W12, Q5) -> first-person subject ("I", "user", "the speaker") rewritten to the ORIGINAL label (W14) -> a participant / mapped-speaker / owner name that does not appear in the passage is a GUESS and is dropped (W14, S-29) -> object must share a content word with the passage (W10) -> a relative `deadline` gets `(said <source date>)` appended when the model left it out (W8). Plus read-time display helpers.
+- `src/features/huddle/lib/trinnex/memory.server.ts` — facts loop passes `{sourceKind, passageKind, speakerLabel, sourceDate}` and runs every fact through `acceptWorkFact`; drop reasons are COUNTED in the ingest log line (`facts_dropped=unsupported:1,...`), never content. Upload transcript passages also store `metadata.speaker_label` (W57).
+- `src/features/huddle/lib/trinnex/library-core.ts` — `Segment.speakerLabel` (optional); `turnsFromCues` sets it for a MAPPED cue and no longer merges two different labels mapped to one person (W57).
+- Tests: `scripts/trinnex-memory-v2.test.ts` (new), `scripts/fixtures/trinnex-v2/spelling-table.ts` (S-1..S-29 as data), `scripts/fixtures/trinnex-v2/personal-extract-body.golden.json` + its recorder `record-personal-golden.ts` (recorded from the UNCHANGED code at 459bb8a8; `git diff --stat 3f37324d 459bb8a8 -- src/` is empty).
+- Live eval (NOT RUN): `scripts/trinnex-work-facts-eval.ts --live` runs S-1..S-29 x3 through the real extractor + the same guard, prints the AC-W7 verdict table. Refuses without `--live` and a key (checked: exit 2).
+- `scripts/trinnex-all-suites.sh` — runs every trinnex suite with the right runner.
+
+Existing test fixtures updated to the new contract (facts now need a category and an object supported by the passage, AC-W6/W10): `trinnex-memory.test.ts` IN2 (object echoes the passage's last word), `trinnex-redteam-fixes.test.ts` OWN1 (object "ship on Friday", which the passage says), `trinnex-integration.test.ts` C5 and `verify-trinnex-attack-3.test.ts` VC3b (category added). `trinnex-library.test.ts` L5 expects the new `speakerLabel` on a mapped turn. No assertion was weakened: each test still asserts the same counts.
+
+ACs covered (offline): W1, W2, W3, W4, W5 (passage count; digest/action exclusion lands in chunks 3/4), W6, W8 (deterministic half), W10, W11, W12 (deterministic backstop), W13, W14 (deterministic half), W16 (pure display; search wiring in chunk 2), W51 (request shape), W57, spelling-table offline half (29 rows: request carries label + date; 7 rows with a deterministic guard check: S-1, S-11, S-17, S-19, S-27, S-29, plus W10's unsupported product).
+Model-judged rows (W7, W9, W12 prompt half, S-14..S-16, S-20..S-23, S-25, S-26, S-28): live eval only, NOT run.
+
+Test results (chunk 1):
+- `npx tsc --noEmit -p .` -> clean.
+- `bash scripts/trinnex-all-suites.sh` -> ALL TRINNEX SUITES GREEN (25 files; trinnex-memory-v2 44 pass).
+- `bun test scripts/teams-links.test.ts` (also imports library-core) -> 50 pass.
+
+Personal-path note (not a request-body change): `extractTriples` used to THROW if an OK response had a non-JSON body (its `res.json()` was outside any try). The shared transport now returns `bad_output`, so `extractTriples` returns `[]` -- which is what its own contract comment ("any failure is an empty list") and AC-W2 require. Pinned by W2.
+
+### Mutation proofs (chunk 1)
+
+(recorded below after the commit, `mutate.sh` needs a clean file)

@@ -65,7 +65,9 @@ const { AGENTS } = await import(`${SRC}/../data/agents.ts`);
 const { dispatchTool } = await import(`${SRC}/rag/tools.ts`);
 const { azurePgStore } = await import(`${SRC}/rag/azure-pg.server.ts`);
 
-let extracted: Array<{ subject: string; predicate: string; object: string; confidence: number }> = [];
+// Memory v2: facts carry a work category (AC-W6) and an object supported by the passage (AC-W10). The object
+// "{{passage}}" is replaced by the passage's last word, so a fixture fact is supported by EVERY passage.
+let extracted: Array<{ category?: string; subject: string; predicate: string; object: string; confidence: number }> = [];
 let configured = true;
 beforeEach(() => {
   sharedCalls.length = 0;
@@ -78,7 +80,10 @@ beforeEach(() => {
     getPool: () => trinnexPool,
     configured: () => configured,
     embed: async () => [0.1, 0.2, 0.3],
-    extractTriples: async () => ({ triples: extracted, failureKind: null }),
+    extractTriples: async (text: string) => ({
+      triples: extracted.map((x) => (x.object === "{{passage}}" ? { ...x, object: text.split(/\s+/).pop() ?? "" } : x)),
+      failureKind: null,
+    }),
     reportFailure: async () => {},
   });
 });
@@ -138,9 +143,9 @@ t("IN1 ingest writes only to the Trinnex pool, deleting the source first", async
 });
 t("IN2 every stored fact carries source_chunk_id; invalid model output is dropped; no supersede", async () => {
   extracted = [
-    { subject: "vendor review", predicate: "outcome", object: "passed", confidence: 0.9 },
-    { subject: "", predicate: "p", object: "o", confidence: 0.9 },
-    { subject: "s", predicate: "p", object: "x".repeat(5000), confidence: 0.9 },
+    { category: "project_status", subject: "vendor review", predicate: "outcome", object: "{{passage}}", confidence: 0.9 },
+    { category: "project_status", subject: "", predicate: "p", object: "o", confidence: 0.9 },
+    { category: "project_status", subject: "s", predicate: "p", object: "x".repeat(5000), confidence: 0.9 },
   ];
   const r = await mem.ingestTrinnexSource(meeting);
   const tri = trinnexCalls.filter((c) => c.sql.startsWith("INSERT INTO rag_triples"));

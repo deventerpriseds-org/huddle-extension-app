@@ -13,7 +13,10 @@
 import { createRagStore, RagStoreUnavailableError, type PoolLike } from "../rag/azure-pg.server";
 import { getTrinnexPool, trinnexPgConfigured } from "../db/shared-pool.server";
 import { embed as realEmbed } from "../rag/embed.server";
-import { extractTriplesDetailed as realExtractTriples, type ExtractResult } from "../rag/triples.server";
+// Memory v2 (AC-W4): Trinnex facts use the WORK extractor. The personal extractTriples / extractTriplesDetailed are
+// never called from this lane, and personal callers never call the work one.
+import { extractWorkFactsDetailed as realExtractTriples, type WorkFactContext } from "../rag/triples.server";
+import { acceptWorkFact, sourceDay, type FactDropReason } from "./work-facts";
 import { chunkText } from "../rag/chunk";
 import type { ChunkRow, RagStore } from "../rag/types";
 import { AGENT_BY_ID, type AgentId } from "../../data/agents";
@@ -107,13 +110,20 @@ interface Deps {
   getPool: () => PoolLike;
   configured: () => boolean;
   embed: (text: string) => Promise<number[]>;
-  extractTriples: (text: string) => Promise<ExtractResult>;
+  /** Memory v2: the WORK extractor (AC-W4). `ctx` carries the passage's ORIGINAL speaker label and the source date
+   *  (AC-W13, AC-W8). Each returned fact must carry a `category` from WORK_FACT_CATEGORIES or it is dropped (AC-W6). */
+  extractTriples: (text: string, ctx: WorkFactContext) => Promise<TrinnexExtractResult>;
   /** AC-C5: surface a fact-extraction failure through the EXISTING background-AI quota alert (ai-quota: bell row +
    *  Iris notice for a quota kind; kind logged for every other). Never throws. */
   reportFailure: (kind: string, ownerEmail: string) => Promise<void>;
   /** Loop-2 backstop: which of these source keys are LIVE for the owner (main DB, library.server
    *  liveTrinnexSources). Search and the orphan sweeper both read it; one batched lookup per call. */
   liveSources: (ownerEmail: string, keys: string[]) => Promise<LiveSources>;
+}
+/** What the facts dependency returns: the work extractor's shape (category per fact; a fact without one is dropped). */
+export interface TrinnexExtractResult {
+  triples: Array<{ subject: string; predicate: string; object: string; confidence: number; category?: string }>;
+  failureKind: string | null;
 }
 export interface LiveSources {
   live: Set<string>;
@@ -300,6 +310,12 @@ export function validFact(t: { subject?: unknown; predicate?: unknown; object?: 
   return ok(t.subject, FACT_CAPS.subject) && ok(t.predicate, FACT_CAPS.predicate) && ok(t.object, FACT_CAPS.object);
 }
 
+/** "first.last@x" -> "First" (the same rule as meetings.server ownerDisplayName), for the guarded-names list. */
+function ownerFirstName(owner: string): string {
+  const first = owner.split("@")[0].split(/[._-]/)[0] ?? "";
+  return first ? first[0].toUpperCase() + first.slice(1) : "";
+}
+
 // ── ingest / delete (§10) ────────────────────────────────────────────────────────────────────────────
 
 /**
@@ -319,7 +335,7 @@ export async function ingestTrinnexSource(input: TrinnexIngestInput): Promise<Tr
 
   const { kind, passages } = chunkTrinnexSegments(input.segments);
   const chunkIds = new Set<string>();
-  const written: Array<{ id: string; text: string }> = [];
+  const written: Array<{ id: string; text: string; speakerLabel: string | null }> = [];
   // VA9: checked before EVERY write. On stop, delete what this run wrote and write nothing more.
   const stopped = async (): Promise<boolean> => (input.shouldStop ? Boolean(await input.shouldStop()) : false);
   const cancel = async (): Promise<TrinnexIngestResult> => {
@@ -359,6 +375,10 @@ export async function ingestTrinnexSource(input: TrinnexIngestInput): Promise<Tr
       // AC-M4 / RT-I4: the Fireflies title (S-C8 fallback) and the speaker's ORIGINAL label (re-mapping).
       metadata.fireflies_title = clean(input.firefliesTitle) ?? input.title;
       metadata.speaker_label = p.speakerLabel ?? p.speaker;
+    } else if (p.speakerLabel) {
+      // Memory v2 (AC-W57): an uploaded VTT/SRT passage keeps its ORIGINAL label too, so read-time display follows
+      // trinnex.library_items.speaker_map.
+      metadata.speaker_label = p.speakerLabel;
     }
     const { id } = await store().writeChunk({
       scope: "global",
@@ -370,14 +390,27 @@ export async function ingestTrinnexSource(input: TrinnexIngestInput): Promise<Tr
     });
     if (!chunkIds.has(id)) {
       chunkIds.add(id);
-      written.push({ id, text: p.text });
+      written.push({ id, text: p.text, speakerLabel: kind === "transcript" ? (p.speakerLabel ?? p.speaker) : null });
     }
   }
 
   let facts = 0;
   let factsFailure: string | null = null;
+  // Memory v2: names a fact subject must never be GUESSED (AC-W14): participants, mapped speaker names, the owner.
+  const guardedNames = [
+    ...(input.participants ?? []),
+    ...passages.filter((p) => p.speaker && p.speakerLabel && p.speaker !== p.speakerLabel).map((p) => p.speaker as string),
+    ownerFirstName(owner),
+  ].filter((n) => n.trim().length > 0);
+  const day = sourceDay(input.date);
+  const drops: Partial<Record<FactDropReason, number>> = {};
   for (const w of written) {
-    const ex = await deps.extractTriples(w.text);
+    const ex = await deps.extractTriples(w.text, {
+      sourceKind: input.sourceKind,
+      passageKind: kind,
+      speakerLabel: w.speakerLabel,
+      sourceDate: day,
+    });
     if (ex.failureKind) {
       // AC-C5: record the KIND, never treat it as "no facts". A quota failure fails every later call the same
       // way, so stop extracting; the passages above stay stored and searchable.
@@ -385,7 +418,17 @@ export async function ingestTrinnexSource(input: TrinnexIngestInput): Promise<Tr
       if (isQuotaKind(ex.failureKind)) break;
       continue;
     }
-    const triples = ex.triples.filter(validFact);
+    // AC-W6 / W10 / W12 / W14 / W8: model output is DATA. Every fact passes the pure guard or is dropped (counted).
+    const triples: Array<{ subject: string; predicate: string; object: string; confidence: number }> = [];
+    for (const t of ex.triples) {
+      if (!validFact(t)) {
+        drops.caps = (drops.caps ?? 0) + 1;
+        continue;
+      }
+      const a = acceptWorkFact(t, { passageText: w.text, speakerLabel: w.speakerLabel, sourceDate: day, guardedNames });
+      if (typeof a === "string") drops[a] = (drops[a] ?? 0) + 1;
+      else triples.push(a);
+    }
     if (triples.length === 0) continue;
     if (await stopped()) return cancel();
     const res = await store().writeTriples(
@@ -395,7 +438,7 @@ export async function ingestTrinnexSource(input: TrinnexIngestInput): Promise<Tr
         subject: t.subject.trim(),
         predicate: t.predicate.trim(),
         object: t.object.trim(),
-        confidence: typeof t.confidence === "number" ? t.confidence : 0.8,
+        confidence: t.confidence,
         sourceChunkId: w.id,
         supersede: false,
       })),
@@ -409,7 +452,8 @@ export async function ingestTrinnexSource(input: TrinnexIngestInput): Promise<Tr
     console.warn(`[trinnex] facts failed source_kind=${input.sourceKind} kind=${factsFailure}`);
     await deps.reportFailure(factsFailure, owner);
   }
-  console.info(`[trinnex] ingest source_kind=${input.sourceKind} passages=${chunkIds.size} facts=${facts}`);
+  const dropped = Object.entries(drops).map(([k, v]) => `${k}:${v}`).join(",") || "0";
+  console.info(`[trinnex] ingest source_kind=${input.sourceKind} passages=${chunkIds.size} facts=${facts} facts_dropped=${dropped}`);
   return { chunks: chunkIds.size, facts, factsFailure };
 }
 

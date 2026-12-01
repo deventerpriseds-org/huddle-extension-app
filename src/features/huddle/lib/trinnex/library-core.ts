@@ -339,6 +339,9 @@ export function speakerStats(cues: readonly Cue[], keyOf: (raw: string) => strin
 export interface Segment {
   text: string;
   speaker?: string | null;
+  /** Memory v2 (AC-W57): the ORIGINAL cue label when `speaker` is a MAPPED person ("Speaker 2" -> "Pat"). Facts are
+   *  extracted against the label and displayed through the item's current speaker_map at read time. */
+  speakerLabel?: string | null;
   /** Timestamp for a transcript turn, "m:ss" / "h:mm:ss". */
   at?: string | null;
   /** Location label for a document: "3" (pdf/docx page), "slide 3", "sheet Budget rows 1-40". */
@@ -403,11 +406,13 @@ export function turnsFromCues(
     const mapped = Object.prototype.hasOwnProperty.call(speakerMap, label) ? speakerMap[label] : undefined;
     const speaker = (typeof mapped === "string" ? mapped.trim() : "") || label;
     const last = out[out.length - 1];
-    if (last && last.speaker === speaker && last.text.length + c.text.length + 1 <= PASSAGE_MAX_CHARS) {
+    // Memory v2: a turn is one (person, ORIGINAL label) run, so two labels mapped to one person keep their own label.
+    const sameLabel = (last?.speakerLabel ?? last?.speaker) === label;
+    if (last && last.speaker === speaker && sameLabel && last.text.length + c.text.length + 1 <= PASSAGE_MAX_CHARS) {
       last.text += `\n${c.text}`;
       continue;
     }
-    out.push({ text: c.text, speaker, at: formatTimestamp(c.start) });
+    out.push(speaker !== label ? { text: c.text, speaker, speakerLabel: label, at: formatTimestamp(c.start) } : { text: c.text, speaker, at: formatTimestamp(c.start) });
   }
   return out;
 }

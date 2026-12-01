@@ -76,7 +76,7 @@ const lib = await import(`${SRC}/trinnex/library.server.ts`);
 const { AGENTS } = await import(`${SRC}/../data/agents.ts`);
 const { isQuotaError, aiFailureKind } = await import(`${SRC}/fallbacks.ts`);
 
-let extract: { triples: Array<{ subject: string; predicate: string; object: string; confidence: number }>; failureKind: string | null } = {
+let extract: { triples: Array<{ category?: string; subject: string; predicate: string; object: string; confidence: number }>; failureKind: string | null } = {
   triples: [],
   failureKind: null,
 };
@@ -85,7 +85,7 @@ beforeEach(() => {
   rows = [];
   queries = [];
   reported = [];
-  extract = { triples: [{ subject: "vendor review", predicate: "outcome", object: "passed", confidence: 0.9 }], failureKind: null };
+  extract = { triples: [{ category: "project_status", subject: "vendor review", predicate: "outcome", object: "passed", confidence: 0.9 }], failureKind: null };
   mem.__setTrinnexDepsForTest({
     getPool: () => fakePool,
     configured: () => true,

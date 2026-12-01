@@ -130,7 +130,7 @@ mem.__setTrinnexDepsForTest({
   getPool: () => fake,
   configured: () => true,
   embed: async () => [0.1, 0.2, 0.3],
-  extractTriples: async () => ({ triples: [{ subject: "vendor", predicate: "outcome", object: "passed", confidence: 0.9 }], failureKind: null }),
+  extractTriples: async () => ({ triples: [{ category: "decision", subject: "team", predicate: "agreed", object: "ship on Friday", confidence: 0.9 }], failureKind: null }),
   reportFailure: async () => {},
 });
 const A = "test-owner-a@example.com";
