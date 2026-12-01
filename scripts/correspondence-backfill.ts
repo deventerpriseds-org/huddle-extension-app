@@ -34,6 +34,7 @@ import { firefliesTranscriptItem, planForwardRefill, sentSourceItems, teamsSourc
 import type { ObserveResult, SourceItem, StoredForwardFlags } from "../src/features/huddle/lib/correspondence/source-item";
 import { feedRecordBody, htmlToText, parseFeedsConfig } from "../src/features/huddle/lib/external-feeds/onedrive-feed";
 import { parseTeamsLog } from "../src/features/huddle/lib/external-feeds/teams-log";
+import { saveTeamsLinks } from "../src/features/huddle/lib/trinnex/library.server";
 
 const token = process.env.TOKEN ?? "";
 const base = parseFeedsConfig(process.env.HUDDLE_ONEDRIVE_FEEDS);
@@ -46,6 +47,10 @@ const apply = process.env.BACKFILL_APPLY === "1";
 // The first-enable guard (notBeforeUtc) exists to stop a backlog flood of ALERTS; the back-fill only stores, so it
 // reads from Monday regardless. Nothing here announces anything.
 const cfg = { ...base, notBeforeUtc: since };
+// 2026-12-01 (Teams links -> Trinnex Library): `1` = ONLY save the Teams attachments + links found in every saved
+// version of the Teams file into trinnex.teams_links (dry run counts them), then stop. No ledger, email, Sent Items,
+// Fireflies or label work runs in this mode, so it is safe to repeat.
+const teamsLinksOnly = process.env.BACKFILL_TEAMS_LINKS_ONLY === "1";
 const owner = cfg.ownerLogins[0];
 if (!owner) {
   console.log("backfill: no owner login in the config");
@@ -132,6 +137,29 @@ const store = async (source: Exclude<Src, "transcript">, items: SourceItem[]) =>
   }
 };
 
+if (teamsLinksOnly) {
+  const urls = new Set<string>();
+  let vers = 0;
+  let saved = 0;
+  if (cfg.teams.enabled) {
+    for (const v of await versions(cfg.teams.path)) {
+      vers++;
+      const parsed = parseTeamsLog(v.text, cfg);
+      if (parsed.rejected) {
+        console.log(`teams version ${v.at}: rejected ${parsed.rejected}`);
+        continue;
+      }
+      const withLinks = parsed.messages.filter((m) => m.links?.length);
+      const n = withLinks.reduce((a, m) => a + (m.links?.length ?? 0), 0);
+      for (const m of withLinks) for (const l of m.links ?? []) urls.add(l.url);
+      console.log(`teams version ${v.at}: messages ${parsed.messages.length} | with links ${withLinks.length} | links ${n}`);
+      if (apply && withLinks.length) saved += await saveTeamsLinks(owner, withLinks);
+    }
+  }
+  console.log(`teams-links ${apply ? "APPLIED" : "DRY RUN"} since ${since}: versions ${vers}, distinct urls ${urls.size}, rows written ${saved}`);
+  process.exit(0);
+}
+
 for (const v of await versions(cfg.email.path)) {
   totals.email.versions++;
   const records = snapshotRecords(v.text);
@@ -152,6 +180,9 @@ if (cfg.teams.enabled) {
     const items = parsed.messages.map((m) => teamsSourceItem(m, { path: cfg.teams.path, etag: `version:${v.id}` }));
     console.log(`teams version ${v.at}: lines ${parsed.lines} | messages ${items.length}`);
     await store("teams", items);
+    // 2026-12-01: a full apply also fills the Trinnex Library's Teams links (idempotent upsert).
+    const withLinks = parsed.messages.filter((m) => m.links?.length);
+    if (apply && withLinks.length) await saveTeamsLinks(owner, withLinks);
   }
 }
 
