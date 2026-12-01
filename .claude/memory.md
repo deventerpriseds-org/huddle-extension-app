@@ -1,5 +1,34 @@
 # Project Memory — huddle-extension-app
 
+## Trinnex memory empty + Intake prototype (2026-11-30, claude/trinnex-rag-autoload-triage-2md7d3, PR #307, prototype only) -- ACT:trinnex-intake
+- MEASURED (azure-pg-query 46431912102 + follow-ups, counts only): chat.fireflies_meetings 46 rows, 0 triaged, 0 trinnex_state; trinnex.library_items 0 rows;
+  correspondence_ledger teams 784 / email 416 / sent 133 / transcript 47. Trinnex memory accepts only kinds meeting|upload, so email/Teams never reach it.
+- Library "Open Meetings" calls setView("actions") (TrinnexLibraryView.tsx:288), not "meetings" -- bug, unfixed pending owner go.
+- Iris DID call search_trinnex in dm-iris-chase 11-30 13:29 -> status miss (empty DB); she told the owner "no access". Her snapshot never mentions Trinnex.
+- Prototype docs/trinnex/prototype/rag-intake.html (artifact Bdjdt5hXQfvFRKTVx3cJR3): Auto-add / Needs you / Auto-skip buckets. Awaiting owner go/skip.
+- Speaker naming must not block loading (owner 11-30). MEASURED (azure-pg-query 46438998464, counts only): 45 transcripts,
+  203 voices (158 with 10+ lines), only 5 strictly self-introduce; 40 meetings have none; Fireflies content carries 0 attendees.
+  Passage text is embedded WITHOUT speaker names (speaker + speaker_label are metadata, memory.server.ts:354-361), so naming later =
+  metadata relabel, no re-embed. No relabel function exists yet. Prototype v2: meetings auto-load as Speaker N; "Name voices" is a
+  separate optional lane; action-item owners a third lane.
+- 2026-12-01 owner triaged 2 meetings (azure-pg-query 46559934036 / sizes run after): 12-min, 154 lines -> INGESTED (first meeting
+  ever in Trinnex memory); 36-min, 462 lines / 29.5k chars -> FAILED with bare "ingest_failed" (not an embed error: those carry a kind).
+  Cause unknown -- the reason only reached the SWA console. Commit 87fb4709 records ingest_failed:<kind> (ingestFailKind, pure,
+  never message text; 11/11 tests, 2 mutations FIRED w/ clean control). NOT live (PR #307). Owner's retry tells transient vs size.
+- CORRECTION: "Teams never reaches Trinnex" is now partly stale -- PR #308 (another session, live 12-01) puts Teams chat FILES and
+  LINKS in the Trinnex Library. Teams message TEXT still is not in memory.
+- Seen in owner screenshot 12-01 (not fixed): action items "Discussion timestamp: (08:44-09:19)." extracted as real items; save
+  toasts stack over the Meetings header; title fallback shows raw "transcript-<ISO>" file name.
+- REAL-DATA PREVIEW ROUTE (no DB connector, no public log): build locally (npm run build), read fn ids from .output/server/
+  *server-fn-resolver*, call read-only fns over HTTPS with caller {entra_email} (scratchpad/preview/fetch.mjs pattern). Seroval
+  CONST map: 0=null 1=undefined 2=true 3=false. Real titles go to a PRIVATE artifact only, never the repo (public) or workflow logs.
+  Balanced rule on 12-01 data: meetings 38 auto / 3 ask / 5 skip / 1 in memory; Actions email/Teams 40 auto / 1 skip.
+- WHAT TRINNEX STORES (read 12-01 from origin/main memory.server.ts + AC-trinnex-workspace.md AC-M4/M8): (1) PASSAGES = rag_chunks,
+  <=1800 chars, one speaker turn (meetings) or page/slide/sheet (docs), embedded, metadata title/date/series/participants/speaker/
+  speaker_label/at/page/category; (2) FACTS = rag_triples subject/predicate/object/confidence, max 5 per passage, each linked to its
+  passage. NOT stored: summaries, decisions/action-item lists (those live in the proposals queue), email/Teams text.
+  GAP: facts use the PERSONAL extractor prompt (triples.server.ts SYSTEM: "people, preferences, ownership, allergies, roles,
+  commitments"), not tuned for work decisions/deadlines/numbers/risks. Owner asked 12-01 "what did we set it up to store".
 ## Schedule This Week split, Move to bottom, Iris stars named priorities (2026-11-30, #309 MERGED 08d87171, deploy-swa 46553568333 SUCCESS, UAT 46554560402 10/10 at 390x844; NOT owner-confirmed live) -- ACT:schedule-split-move-bottom
 - Schedule tab Up next: "★ This Week" = buildPrioritiesBand verbatim (same rows + tasks.week_order as the Priorities tab, NOT de-duped vs Today/Doing); "Due this week" = unstarred upNext rows, no star, "Due <local day>" from WidgetTaskRow.dueKey. `upNext` kept for old chat snapshots + the agent tool. Test: scripts/schedule-thisweek-split.test.ts.
 - This Week ⋮ menu: "Move to bottom" (band-move.ts "bottom"), shown up to the 3rd row from the end.
