@@ -11,8 +11,6 @@ import { stampSeconds } from "./digest";
 
 /** AC-W24 / Q4: copied states. `untriaged` (no owner picked yet) and `dismissed` (Skip) are never copied. */
 export const COPY_STATES = ["proposed", "approved", "completed", "delegated"] as const;
-/** meeting-triage.ts MINE_STATES (the owner said Mine). */
-const MINE_STATES = ["proposed", "approved", "completed"];
 
 export interface QueueRow {
   id: string;
@@ -53,10 +51,11 @@ export function lineStamp(line: string): string | null {
   return STAMP_IN_LINE.exec(String(line ?? ""))?.[1] ?? null;
 }
 
-/** AC-W25: the owner label -- the typed assignee for `delegated`, the owner's display name for the Mine states. */
+/** AC-W25: the owner label -- the typed assignee for `delegated`, the owner's display name for the Mine states. Only
+ *  called for COPY_STATES rows (actionRecordsFor filters first: ONE state guard, so a mutation of it is never masked). */
 export function ownerLabelFor(row: Pick<QueueRow, "state" | "assignee">, ownerName: string): string | null {
   if (row.state === "delegated") return (row.assignee ?? "").trim() || null;
-  return MINE_STATES.includes(row.state) ? ownerName : null;
+  return ownerName; // MINE_STATES (proposed / approved / completed)
 }
 
 /** Pure (AC-W24, W28): the queue rows of ONE meeting -> the records memory must hold. */
