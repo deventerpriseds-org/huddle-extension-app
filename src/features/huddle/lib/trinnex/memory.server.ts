@@ -177,6 +177,10 @@ async function realReportFailure(kind: string, ownerEmail: string): Promise<void
 /** The digest call: the same Luna tier and Responses transport as the minutes (fireflies.server callLuna), with a
  *  background-sized budget because it runs in the queued worker, never in a save request. */
 export const DIGEST_TIMEOUT_MS = 120_000;
+/** Fix round 1 (RT-Q2): queued runs of one generation START the digest at most this many times. The call cannot
+ *  resume, so a digest that outlasts every run's time budget is given up (kind "interrupted") instead of failing the
+ *  whole meeting after MEETING_INGEST_MAX_ATTEMPTS runs. */
+export const DIGEST_MAX_ATTEMPTS = 2;
 export async function realGenerateDigest(instructions: string, input: string): Promise<{ text: string } | { failureKind: string }> {
   if (!process.env.OPENAI_API_KEY) return { failureKind: "no_api_key" };
   // AbortSignal.timeout: this module owns no timer of its own (SWEEP6 pins that for the sweep).
@@ -545,8 +549,25 @@ export async function ingestTrinnexSource(input: TrinnexIngestInput): Promise<Tr
   let digestFailure: string | null = null;
   let digests = 0;
   if (input.digest && input.sourceKind === "meeting" && kind === "transcript" && chunkIds.size > 0) {
+    const resumable = Boolean(input.resume || input.checkpoints);
     if (prior?.hasDigest) digests = 1; // AC-W38: kept from the interrupted run of this generation
-    else {
+    else if (resumable && (prior?.digestAttempts ?? 0) >= DIGEST_MAX_ATTEMPTS) {
+      // Fix round 1 (RT-Q2): the digest is ONE call over the whole transcript and cannot resume. Runs of this generation
+      // already started it DIGEST_MAX_ATTEMPTS times and never finished (each was cut off), so stop trying: the meeting
+      // ends ingested with every passage and fact, and the notice says the digest was not created.
+      digestFailure = "interrupted";
+      console.warn(`[trinnex] digest skipped source_kind=${input.sourceKind} kind=interrupted attempts=${prior?.digestAttempts ?? 0}`);
+    } else {
+      if (resumable) {
+        // RT-Q2: a durable marker BEFORE the call (so a cut-off attempt is counted), and it is progress: a run that only
+        // re-reaches the digest is not "a run without progress", so a long meeting never ends Failed for this step.
+        if (await stopped()) return cancel();
+        await deps.getPool().query(
+          `UPDATE rag_chunks SET metadata = jsonb_set(metadata, '{digest_attempts}', to_jsonb($3::int)) WHERE id = $1 AND lower(metadata->>'owner_email') = $2`,
+          [written[0].id, owner, (prior?.digestAttempts ?? 0) + 1],
+        );
+        await progress();
+      }
       const d = await writeDigest(input, owner, source, stopped);
       if (d === "cancelled") return cancel();
       if (d === "ok") {
@@ -581,20 +602,23 @@ const md5 = (s: string) => createHash("md5").update(s).digest("hex");
 async function priorRows(
   source: string,
   owner: string,
-): Promise<{ passages: Map<string, { id: string; factsDone: boolean }>; hasDigest: boolean } | null> {
+): Promise<{ passages: Map<string, { id: string; factsDone: boolean }>; hasDigest: boolean; digestAttempts: number } | null> {
   const { rows } = await deps.getPool().query(
-    `SELECT id, md5(text) AS h, metadata->>'kind' AS kind, metadata->>'facts_done' AS fd
+    `SELECT id, md5(text) AS h, metadata->>'kind' AS kind, metadata->>'facts_done' AS fd, metadata->>'digest_attempts' AS da
        FROM rag_chunks WHERE source = $1 AND lower(metadata->>'owner_email') = $2`,
     [source, owner],
   );
   if (!rows.length) return null;
   const passages = new Map<string, { id: string; factsDone: boolean }>();
   let hasDigest = false;
-  for (const r of rows as Array<{ id: string; h: string; kind: string | null; fd: string | null }>) {
+  let digestAttempts = 0;
+  for (const r of rows as Array<{ id: string; h: string; kind: string | null; fd: string | null; da?: string | null }>) {
     if (r.kind === "digest") hasDigest = true;
     else if (r.kind !== "action_item") passages.set(r.h, { id: r.id, factsDone: r.fd === "true" });
+    const n = Number(r.da ?? 0);
+    if (Number.isFinite(n) && n > digestAttempts) digestAttempts = n;
   }
-  return { passages, hasDigest };
+  return { passages, hasDigest, digestAttempts };
 }
 
 /**

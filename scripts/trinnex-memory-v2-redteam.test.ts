@@ -451,3 +451,125 @@ test("RT-N1b a COMPLETE read still makes memory exactly the queue (a missing ite
   await mem.syncTrinnexActionItems(N1_INPUT, ai.actionRecordsFor(MID, before.slice(0, 1), "Test"), undefined, { knownProposalIds: null });
   expect(st.of(QSOURCE, "action_item").map((c: any) => c.metadata.proposal_id)).toEqual(["prop-a"]);
 });
+
+// ── RT-Q2 (AC-W38 / AC-W44): the digest step is NOT resumable ───────────────────────────────────────────────────────
+// Every passage/fact step checkpoints, but the digest is one call over the whole transcript (DIGEST_TIMEOUT_MS = 120 s,
+// memory.server.ts:176). A run that only re-reaches the digest makes no progress() call (memory.server.ts:543-552), so
+// when the heartbeat's cut-off is shorter than the digest call, every run is killed in the digest step, attempts are
+// never reset, and after 5 runs the meeting is Failed although every passage and fact is stored.
+test("RT-Q2 a meeting whose digest call outlasts one heartbeat still ends ingested (not Failed)", async () => {
+  const st = createFakeTrinnexStore();
+  const segs = FX.M1_SEGMENTS;
+  const CUT = 40_000;
+  const DIGEST_MS = 60_000; // a 462-line minutes call on the Luna tier; the module allows up to 120 s
+  let clock = 0;
+  let inv = { start: 0, killed: false };
+  const guard = () => {
+    if (inv.killed) throw new Error("process gone");
+    if (clock - inv.start > CUT) {
+      inv.killed = true;
+      throw new Error("process gone");
+    }
+  };
+  const tick = (ms: number) => {
+    guard();
+    clock += ms;
+  };
+  const gp = { query: async (sql: string, p?: any[]) => { guard(); return st.pool.query(sql, p); } };
+  mem.__setTrinnexDepsForTest({
+    getPool: () => gp,
+    configured: () => true,
+    embed: async () => { tick(3000); return [0.1, 0.2, 0.3]; },
+    extractTriples: async () => { tick(3000); return { triples: [], failureKind: null }; },
+    generateDigest: async () => { tick(DIGEST_MS); return { text: FX.fakeMinutes({ decisions: ["Option B for the rollout [12:04]"] }) }; },
+    reportFailure: async () => {},
+    liveSources: async (_o: string, keys: string[]) => ({ live: new Set(keys), removingSince: new Map(), meetingsChecked: true }),
+  });
+  const row = { generation: 1, started: null as number | null, attempts: 0, lease: null as number | null, state: "queued", error: null as string | null };
+  const claim = () => {
+    if (["queued", "ingesting"].includes(row.state) && row.attempts >= W.MEETING_INGEST_MAX_ATTEMPTS && (row.lease === null || row.lease < clock)) {
+      row.state = "failed";
+      if (!row.error?.startsWith("ingest_failed:")) row.error = "ingest_failed:attempts_exhausted";
+    }
+    if (!["queued", "ingesting"].includes(row.state) || row.attempts >= W.MEETING_INGEST_MAX_ATTEMPTS) return null;
+    if (row.lease !== null && row.lease >= clock) return null;
+    row.lease = clock + 180_000;
+    row.attempts++;
+    row.state = "ingesting";
+    return { meetingId: MID, ownerEmail: OWNER, generation: row.generation, startedGeneration: row.started };
+  };
+  const deps: any = {
+    load: async () => { guard(); return { ingest: { sourceId: MID, sourceKind: "meeting", title: "Test-Long", date: "2026-11-12T15:00:00Z", participants: [], segments: segs, ownerEmail: OWNER, digest: true, actionItems: [] }, actions: [], actionsHash: "0:x" }; },
+    ingest: (input: any) => mem.ingestTrinnexSource(input),
+    removeMemory: (id: string, o: string) => mem.deleteTrinnexSource(id, o),
+    isCurrent: async () => { guard(); return true; },
+    markStarted: async (_i: string, g: number) => { guard(); row.started = g; },
+    progress: async () => { guard(); if (row.lease !== null) { row.attempts = 0; row.lease = clock + 180_000; } },
+    finish: async (_i: string, _g: number, state: string, error: string | null) => { guard(); row.state = state; row.error = error; },
+    now: () => clock,
+  };
+  for (let i = 0; i < 60 && ["queued", "ingesting"].includes(row.state); i++) {
+    const m = claim();
+    if (m) {
+      inv = { start: clock, killed: false };
+      await W.runMeetingIngest(m, deps, () => () => {}).catch(() => {});
+      if (!inv.killed) row.lease = null;
+      inv = { start: clock, killed: false };
+    }
+    clock += 60_000;
+  }
+  // Every passage IS stored (the passages/facts phase is resumable) ...
+  expect(st.of(QSOURCE, "transcript").length).toBe(segs.length);
+  // ... but the meeting must not end Failed because one single step is longer than a heartbeat.
+  expect(row.state).toBe("ingested");
+});
+
+// RT-Q2 over-match guards: the give-up is bounded and honest, and ONE cut-off never loses the digest.
+const dgm = await import(`${SRC}/trinnex/digest.ts`);
+function digestRuns(digestOutcome: (attempt: number) => "kill" | "ok") {
+  const st = createFakeTrinnexStore();
+  let attempt = 0;
+  let digestCalls = 0;
+  mem.__setTrinnexDepsForTest({
+    getPool: () => st.pool,
+    configured: () => true,
+    embed: async () => [0.1, 0.2, 0.3],
+    extractTriples: async () => ({ triples: [], failureKind: null }),
+    generateDigest: async () => {
+      digestCalls++;
+      if (digestOutcome(++attempt) === "kill") throw new Error("process gone");
+      return { text: FX.fakeMinutes({ decisions: ["Option B for the rollout [12:04]"] }) };
+    },
+    reportFailure: async () => {},
+  });
+  const input = (resume: boolean) => ({
+    sourceId: MID, sourceKind: "meeting" as const, title: "Test-Long", date: "2026-11-12T15:00:00Z", participants: [],
+    segments: FX.M1_SEGMENTS, ownerEmail: OWNER, digest: true, checkpoints: true, resume,
+  });
+  return { st, input, calls: () => digestCalls };
+}
+
+test("RT-Q2b a digest cut off on every attempt is started at most DIGEST_MAX_ATTEMPTS times, then the meeting ingests without it", async () => {
+  const h = digestRuns(() => "kill");
+  await expect(mem.ingestTrinnexSource(h.input(false))).rejects.toThrow("process gone");
+  for (let i = 1; i < mem.DIGEST_MAX_ATTEMPTS; i++) await expect(mem.ingestTrinnexSource(h.input(true))).rejects.toThrow("process gone");
+  expect(h.calls()).toBe(mem.DIGEST_MAX_ATTEMPTS);
+  const r: any = await mem.ingestTrinnexSource(h.input(true));
+  expect(h.calls()).toBe(mem.DIGEST_MAX_ATTEMPTS); // no further attempt
+  expect(r.digestFailure).toBe("interrupted");
+  expect(r.digests).toBe(0);
+  expect(r.chunks).toBe(FX.M1_SEGMENTS.length);
+  expect(h.st.of(QSOURCE, "digest").length).toBe(0);
+  expect(W.memoryNotices(r)).toBe("digest:interrupted");
+  expect(dgm.digestFailureNotice("digest:interrupted")).toBe("Digest not created (interrupted)");
+});
+
+test("RT-Q2c ONE cut-off digest attempt is retried by the next run and the digest is stored", async () => {
+  const h = digestRuns((n) => (n === 1 ? "kill" : "ok"));
+  await expect(mem.ingestTrinnexSource(h.input(false))).rejects.toThrow("process gone");
+  const r: any = await mem.ingestTrinnexSource(h.input(true));
+  expect(r.digestFailure).toBeNull();
+  expect(r.digests).toBe(1);
+  expect(h.st.of(QSOURCE, "digest").length).toBe(1);
+  expect(h.calls()).toBe(2);
+});

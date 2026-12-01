@@ -68,7 +68,12 @@ export function createFakeTrinnexStore() {
       }
       if (s.startsWith("SELECT id, md5(text) AS h")) {
         const [source, own] = params;
-        return { rows: chunks.filter((c) => c.source === source && owner(c) === own).map((c) => ({ id: c.id, h: md5(c.text), kind: c.metadata.kind ?? null, fd: c.metadata.facts_done === true ? "true" : null })) };
+        return { rows: chunks.filter((c) => c.source === source && owner(c) === own).map((c) => ({ id: c.id, h: md5(c.text), kind: c.metadata.kind ?? null, fd: c.metadata.facts_done === true ? "true" : null, da: c.metadata.digest_attempts == null ? null : String(c.metadata.digest_attempts) })) };
+      }
+      if (s.startsWith("UPDATE rag_chunks SET metadata = jsonb_set(metadata, '{digest_attempts}'")) {
+        const c = chunks.find((x) => x.id === params[0] && owner(x) === params[1]);
+        if (c) c.metadata.digest_attempts = Number(params[2]);
+        return { rows: [] };
       }
       if (s.startsWith("UPDATE rag_chunks SET metadata = metadata ||")) {
         const c = chunks.find((x) => x.id === params[0] && owner(x) === params[1]);
