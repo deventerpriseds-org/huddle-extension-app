@@ -5611,3 +5611,13 @@ tagged as action needed category" (old-category recovery dropped).
 - Ground truth (dry runs, counts only): 46549516680/46550335883 -> 201 Teams file versions, 814 msgs, 96 distinct URLs (27 files, 69 links). Bins 46552257411: roster 0 categories, hint 17, chat 0, General 79.
 - [ ] B (searchable file contents): waits on the owner's Power Automate step copying attachments into the EDS OneDrive.
 - LIVE 2026-12-01: PR #308 squash 5428385d, deploy-swa 46553114128 success; history backfill teams_links_only APPLY run 46553410287 (201 versions); DB check 46554158647: 103 rows / 96 URLs (28 file) / 1 owner / 2026-11-09..11-30. UI UAT (count-only trinnex-checks.mjs) 23/23 at 1000x680 (46554631951) and 390x844 (46554642619). NOT yet owner-confirmed.
+
+## ACT:schedule-split-move-bottom -- Schedule This Week split + Move to bottom + Iris priorities (2026-11-30) -- SHIPPED, NOT owner-confirmed live
+- Owner: "go with A, also, the priorities i provided iris in a text this morning didnt take precedence ... there is only a move up button not a move to the top or bottom button".
+- [x] A: ★ This Week (= Priorities tab) vs Due this week (no star, due day). #309 merged 08d87171, deploy 46553568333 SUCCESS.
+- [x] Move to bottom in the This Week ⋮ menu (Move to top was #306).
+- [x] Root cause found (create_huddle_tasks could not star; evidence journey public.tasks + azure-pg-query 46552555427) and fixed (optional `priority` flag). Mutation m1-m7 all FIRED (control EQUIVALENT).
+- [x] The 10 priorities from the 00:11 text starred in journey before tonight's 05:00 UTC build.
+- [x] Live UAT 46554560402 10/10 (390x844): 11 starred rows match the Priorities tab, 7 due rows with day + no star, Move to bottom in menu.
+- [ ] Owner confirms live (tomorrow's schedule built around the new stars; menu + split look right).
+
