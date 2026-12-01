@@ -16,7 +16,7 @@ import { embed as realEmbed } from "../rag/embed.server";
 // Memory v2 (AC-W4): Trinnex facts use the WORK extractor. The personal extractTriples / extractTriplesDetailed are
 // never called from this lane, and personal callers never call the work one.
 import { extractWorkFactsDetailed as realExtractTriples, type WorkFactContext } from "../rag/triples.server";
-import { buildDigest, digestInstructions, digestUserPrompt, stampIndex } from "./digest";
+import { buildDigest, digestInstructions, digestLabels, digestSpeakerNames, digestUserPrompt, stampIndex } from "./digest";
 import { actionRecordText, citedPassageAt, type ActionRecord } from "./action-items";
 import { createHash } from "node:crypto";
 import { acceptWorkFact, contentWords, decodePredicate, displayFactSubject, displaySpeaker, sourceDay, type FactDropReason } from "./work-facts";
@@ -747,7 +747,8 @@ async function writeDigest(
     agentId: trinnexOwnerTag(owner),
     text: built.text,
     source,
-    metadata: { ...sourceMetadata(input, owner), kind: "digest", speaker: null, speaker_label: null, at: null, page: null },
+    // RT-D3: the labels the digest was written with, so read time maps them through the CURRENT speaker map.
+    metadata: { ...sourceMetadata(input, owner), kind: "digest", speaker: null, speaker_label: null, at: null, page: null, speaker_labels: digestLabels(input.segments) },
     embedding: vec,
   });
   console.info(`[trinnex] digest source_kind=${input.sourceKind} decisions=${built.decisions} open_questions=${built.openQuestions} bullets_dropped=${built.dropped}`);
@@ -807,6 +808,9 @@ export interface TrinnexCitation {
   speakerLabel?: string | null;
   /** Memory v2 (AC-W48): how to cite a record that is not anyone's words: "Digest of <title>", "Action items of <title>". */
   citeAs?: string | null;
+  /** Fix round 1 (RT-D3): a digest names speakers by their LABEL; this maps each label in it to the name shown NOW
+   *  (through the source's CURRENT speaker map). The quote itself stays verbatim. */
+  speakerNames?: Record<string, string>;
 }
 
 /** Memory v2 (AC-W45): a stored work fact with the citation of the passage it came from. */
@@ -863,7 +867,15 @@ export function citationFor(
     score: row.score ?? 0,
     ...(label && shown && label !== shown ? { speakerLabel: label } : {}),
     ...(kind === "digest" ? { citeAs: `Digest of ${title ?? "meeting"}` } : kind === "action_item" ? { citeAs: `Action items of ${title ?? "meeting"}` } : {}),
+    ...(kind === "digest" ? digestLegend(row.text, m.speaker_labels, speakerMap) : {}),
   };
+}
+
+/** RT-D3: `{ speakerNames }` for a digest written with labels, when the current map names any of them. */
+function digestLegend(text: string, labels: unknown, speakerMap: Readonly<Record<string, string>> | undefined): { speakerNames?: Record<string, string> } {
+  const ls = Array.isArray(labels) ? labels.filter((x): x is string => typeof x === "string") : [];
+  const names = digestSpeakerNames(text, ls, speakerMap);
+  return names ? { speakerNames: names } : {};
 }
 
 /** Pure: a VERBATIM window of the stored text (AC-M13), centred on `focus` when it occurs past the first window. */

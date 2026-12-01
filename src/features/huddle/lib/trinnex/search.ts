@@ -25,7 +25,10 @@ export const SEARCH_TRINNEX_TOOL = {
     // Memory v2 (AC-W45, W48), additive: facts and non-speech records.
     "It may also return 'facts' (a category, subject, predicate and object); cite each fact by its citation the same " +
     "way. A result with 'citeAs' (a meeting digest or its action items) is not anyone's words: cite it by its citeAs " +
-    "text and time, never as something a speaker said. A speaker shown as 'Name (Speaker 2)' is the named person.",
+    "text and time, never as something a speaker said. A speaker shown as 'Name (Speaker 2)' is the named person. " +
+    // Fix round 1 (RT-D3), additive: a digest names speakers by label; speakerNames gives each label's current name.
+    "A digest names speakers by label (for example 'Speaker 2'); its 'speakerNames' maps each label to the person's " +
+    "current name, so say 'Lee (Speaker 2)', never a name the digest text itself does not give.",
   parameters: {
     type: "object",
     additionalProperties: false,

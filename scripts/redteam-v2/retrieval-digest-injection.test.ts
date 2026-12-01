@@ -27,47 +27,6 @@ const OWNER = "test-owner@example.com";
 const SOURCE = "trinnex:meeting:ff-rt-r1";
 const TEXT = "I prefer stacked bars for the board pack.";
 
-// ── RT-D1 (AC-W18/W19): a decision bullet whose stamp is off by a second makes the digest CLAIM no decisions ─────────
-// buildDigest drops the uncitable bullet (correct) but then writes "None recorded." (digest.ts:145): the stored digest
-// asserts that no decision was recorded although the model reported one. Same for the whole section when segment
-// times are missing (stampIndex empty). Wrong answer to "were any decisions made?".
-test("RT-D1 a digest whose decision bullets were all dropped as uncitable does not say 'None recorded.'", () => {
-  const md = [
-    "## Summary",
-    "The team chose option B for the rollout.",
-    "## Questions",
-    "- None recorded.",
-    "## Decisions",
-    "### Rollout",
-    "- Go with option B for the rollout [12:05]", // the line's segment starts at 12:04
-    "## Action Items",
-    "- None recorded.",
-  ].join("\n");
-  const built = dg.buildDigest(md, dg.stampIndex([{ at: "00:10" }, { at: "12:04" }]));
-  expect(built).not.toBeNull();
-  expect(built!.dropped).toBe(1);
-  const decisions = built!.text.split("## Decisions")[1].split("## Open questions")[0].trim();
-  expect(decisions).not.toBe("None recorded.");
-});
-
-// ── RT-D2 (AC-W18 "an answered question is not open"): a loose list (blank line before the answer) ────────────────────
-// `answered` looks only at the NEXT line (digest.ts:134); a blank line between question and nested answer -- valid
-// Markdown, common in model output -- makes an ANSWERED question an "Open question" in the stored digest.
-test("RT-D2 a question answered after a blank line is not stored as an open question", () => {
-  const md = [
-    "## Summary",
-    "Short sync.",
-    "## Questions",
-    "- Does the client renew in June? [13:10]",
-    "",
-    "  - Yes, they confirmed renewal last week.",
-    "## Decisions",
-    "- None recorded.",
-  ].join("\n");
-  const built = dg.buildDigest(md, dg.stampIndex([{ at: "13:10" }]));
-  expect(built!.openQuestions).toBe(0);
-});
-
 // ── RT-I1 (AC-W51): the passage delimiter can be closed early ───────────────────────────────────────────────────────
 // workFactsUserContent escapes only the exact spellings `<passage>` / `</passage>` (triples.server.ts:242); a space
 // inside the tag, or the SPEAKER LABEL (a meeting participant's own display name, never escaped or newline-stripped,
@@ -86,21 +45,3 @@ for (const [name, text, label] of [
     expect(body.split("<passage>")[0].split("\n").filter(Boolean).length).toBeLessThanOrEqual(3);
   });
 }
-
-// ── RT-D3 (AC-W16 / AC-W48): the digest keeps the INGEST-TIME speaker names after a relabel ──────────────────────────
-// digestTranscript feeds the model the MAPPED names (digest.ts:36) and MINUTES_INSTRUCTIONS tells it to "Refer to
-// participants by first name" (fireflies/minutes.ts:196), so the stored Summary attributes statements to people. A later
-// relabel (Q3) changes passages and facts at read time, but the digest citation still says the corrected-away name, next
-// to passages that now say the new one. The build doc's deviation claims "no statement is attributed through it".
-test("RT-D3 after re-mapping Speaker 2 from Pat to Lee, the digest record no longer names Pat as the speaker of Speaker 2's words", () => {
-  const segs = [{ text: "I propose we go with option B.", speaker: "Pat Example", at: "12:04" }];
-  const input = dg.digestTranscript(segs);
-  expect(input).toContain("Pat Example: I propose"); // what the model is told (mapped name, no label)
-  const storedDigest = "## Summary\nPat proposed option B for the rollout.\n\n## Decisions\n- Go with option B (12:04)\n\n## Open questions\nNone recorded.";
-  const c = mem.citationFor(
-    { text: storedDigest, metadata: { kind: "digest", title: "Test-Planning sync", owner_email: OWNER, speaker: null, speaker_label: null } },
-    { "Speaker 2": "Lee Sample" },
-  );
-  expect(c.citeAs).toBe("Digest of Test-Planning sync");
-  expect(c.quote).not.toContain("Pat");
-});

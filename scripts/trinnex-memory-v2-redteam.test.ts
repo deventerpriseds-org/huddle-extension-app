@@ -581,3 +581,109 @@ test("RT-Q2c ONE cut-off digest attempt is retried by the next run and the diges
   expect(h.st.of(QSOURCE, "digest").length).toBe(1);
   expect(h.calls()).toBe(2);
 });
+
+// ── RT-D*: the digest builder and its speaker names ─────────────────────────────────────────────────────────────
+// RT-D1 and RT-D2 moved verbatim from scripts/redteam-v2/retrieval-digest-injection.test.ts.
+test("RT-D1 a digest whose decision bullets were all dropped as uncitable does not say 'None recorded.'", () => {
+  const md = [
+    "## Summary",
+    "The team chose option B for the rollout.",
+    "## Questions",
+    "- None recorded.",
+    "## Decisions",
+    "### Rollout",
+    "- Go with option B for the rollout [12:05]", // the line's segment starts at 12:04
+    "## Action Items",
+    "- None recorded.",
+  ].join("\n");
+  const built = dgm.buildDigest(md, dgm.stampIndex([{ at: "00:10" }, { at: "12:04" }]));
+  expect(built).not.toBeNull();
+  expect(built!.dropped).toBe(1);
+  const decisions = built!.text.split("## Decisions")[1].split("## Open questions")[0].trim();
+  expect(decisions).not.toBe("None recorded.");
+});
+
+test("RT-D2 a question answered after a blank line is not stored as an open question", () => {
+  const md = [
+    "## Summary",
+    "Short sync.",
+    "## Questions",
+    "- Does the client renew in June? [13:10]",
+    "",
+    "  - Yes, they confirmed renewal last week.",
+    "## Decisions",
+    "- None recorded.",
+  ].join("\n");
+  const built = dgm.buildDigest(md, dgm.stampIndex([{ at: "13:10" }]));
+  expect(built!.openQuestions).toBe(0);
+});
+
+test("RT-D1b the digest says what is true: kept bullets plus a count of uncitable ones; 'None recorded.' only when none were named", () => {
+  const idx = dgm.stampIndex([{ at: "12:04" }, { at: "13:10" }]);
+  const both = dgm.buildDigest(FX.fakeMinutes({ decisions: ["Option B [12:04]", "Option C [12:05]"], questions: [{ q: "Renewal? [99:00]" }] }), idx)!;
+  const dec = both.text.split("## Decisions")[1].split("## Open questions")[0].trim();
+  expect(dec).toBe("- Option B (12:04)\nNot listed: 1 decision in the minutes could not be tied to a transcript time.");
+  expect(both.text.split("## Open questions")[1].trim()).toBe("Not listed: 1 open question in the minutes could not be tied to a transcript time.");
+  const none = dgm.buildDigest(FX.fakeMinutes({}), idx)!;
+  expect(none.text).toContain("## Decisions\nNone recorded.");
+  expect(none.text).toContain("## Open questions\nNone recorded.");
+  // the note is not a bullet: it is never counted or cited as a decision
+  expect(both.decisions).toBe(1);
+});
+
+test("RT-D2b a question with no answer (a blank line, then the NEXT question) is still open", () => {
+  const md = ["## Summary", "Sync.", "## Questions", "- Renewal in June? [13:10]", "", "- Budget approved? [12:04]", "## Decisions", "- None recorded."].join("\n");
+  const built = dgm.buildDigest(md, dgm.stampIndex([{ at: "12:04" }, { at: "13:10" }]))!;
+  expect(built.openQuestions).toBe(2);
+});
+
+// RT-D3: the red-team fixture hard-coded a digest Summary written with the INGEST-TIME name ("Pat proposed ..."), i.e.
+// the defect's own output. After the fix the model is never given that name, so the fixture is produced the way the
+// fixed pipeline produces it: a model that follows the prompt names the speaker exactly as the transcript shows it.
+// The red-team's assertions (cited as the digest; the quote never names the re-mapped-away person) are unchanged.
+test("RT-D3 after re-mapping Speaker 2 from Pat to Lee, the digest record no longer names Pat as the speaker of Speaker 2's words", () => {
+  const segs = [{ text: "I propose we go with option B.", speaker: "Pat Example", speakerLabel: "Speaker 2", at: "12:04" }];
+  const input = dgm.digestTranscript(segs);
+  expect(input).toContain("Speaker 2: I propose"); // what the model is told now: the LABEL
+  expect(input).not.toContain("Pat");
+  const who = /\] (.+?): I propose/.exec(input)![1];
+  const storedDigest = `## Summary\n${who} proposed option B for the rollout.\n\n## Decisions\n- Go with option B (12:04)\n\n## Open questions\nNone recorded.`;
+  const c = mem.citationFor(
+    { text: storedDigest, metadata: { kind: "digest", title: "Test-Planning sync", owner_email: OWNER, speaker: null, speaker_label: null, speaker_labels: dgm.digestLabels(segs) } },
+    { "Speaker 2": "Lee Sample" },
+  );
+  expect(c.citeAs).toBe("Digest of Test-Planning sync");
+  expect(c.quote).not.toContain("Pat");
+  // read-time names: the label in the digest resolves through the CURRENT map, next to the verbatim quote
+  expect(c.speakerNames).toEqual({ "Speaker 2": "Lee Sample" });
+  const cleared = mem.citationFor({ text: storedDigest, metadata: { kind: "digest", title: "T", speaker_labels: ["Speaker 2"] } }, {});
+  expect(cleared.speakerNames).toBeUndefined();
+});
+
+test("RT-D3b the digest call sends labels (never mapped names) and the stored digest records them", async () => {
+  const st = createFakeTrinnexStore();
+  let modelInput = "";
+  mem.__setTrinnexDepsForTest({
+    getPool: () => st.pool,
+    configured: () => true,
+    embed: async () => [0.1, 0.2, 0.3],
+    extractTriples: async () => ({ triples: [], failureKind: null }),
+    generateDigest: async (instructions: string, input: string) => {
+      modelInput = input;
+      expect(instructions).toContain("Refer to a speaker only by that exact label");
+      return { text: FX.fakeMinutes({ decisions: ["Option B for the rollout [00:10]"] }) };
+    },
+    reportFailure: async () => {},
+  });
+  await mem.ingestTrinnexSource({
+    sourceId: MID, sourceKind: "meeting", title: "Test-Planning sync", date: "2026-11-12T15:00:00Z", participants: ["Pat Example"], ownerEmail: OWNER, digest: true,
+    segments: [
+      { text: "I propose we go with option B for the rollout.", speaker: "Pat Example", speakerLabel: "Speaker 2", at: "00:10" },
+      { text: "Agreed.", speaker: "Speaker 3", speakerLabel: "Speaker 3", at: "00:20" },
+    ],
+  });
+  expect(modelInput).toContain("[00:10] Speaker 2: I propose");
+  expect(modelInput).not.toContain("Pat Example:");
+  const [d] = st.of(QSOURCE, "digest");
+  expect(d.metadata.speaker_labels).toEqual(["Speaker 2", "Speaker 3"]);
+});
