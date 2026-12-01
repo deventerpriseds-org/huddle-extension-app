@@ -276,3 +276,15 @@ S-30 and S-24 are deterministic (no model judgement) and must hold in 3/3.
 | Q7 | Re-run v2 on the one meeting already in memory (12-minute meeting) so it gets work facts, a digest and actions? This replaces its current personal-prompt facts. | Yes; one meeting, a few cents. |
 | Q8 | An upload that runs out of retries today stays "in progress" forever; it would become a visible "Failed" with Retry (AC-W39). This changes current Library behaviour. | Yes. |
 
+
+## 7. DECISIONS TAKEN (2026-12-01, session defaults on the owner's standing "low-risk: take the safe option" rule; owner may overrule any)
+| Q | Decision | Reversible? |
+|---|---|---|
+| Q1 digest for uploads | Not yet (meetings only) | yes |
+| Q2 digest source | Reuse MINUTES_INSTRUCTIONS (fireflies/minutes.ts) + passage timestamps for citation | yes |
+| Q3 naming a speaker later | Relabel in place from the speaker map at read time; no model calls | yes |
+| Q4 untriaged action items | Copied only once an owner is picked | yes |
+| Q5 personal details in work meetings | Never stored as facts | yes (can widen later) |
+| Q6 searchable within | 10 minutes after save | yes |
+| Q7 the meeting already ingested | Re-run under v2 | yes (re-ingest replaces) |
+| Q8 Library uploads past 5 attempts | NOT CHANGED -- asked of the owner (changes existing behaviour). Meetings (new path) get Failed + Retry. | n/a |
