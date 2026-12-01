@@ -38,9 +38,11 @@ const decodeEntities = (s: string): string =>
     .replace(/&amp;/gi, "&");
 
 /** Pure: a usable http(s) URL, or null. Trailing sentence punctuation from a bare URL is trimmed. */
-export function cleanUrl(raw: unknown, bare = false): string | null {
+export function cleanUrl(raw: unknown, bare = false, alreadyDecoded = false): string | null {
   if (typeof raw !== "string") return null;
-  let u = decodeEntities(raw).trim();
+  // Decode entities exactly ONCE (verifier loop 4, G2: the visible-text pass had already decoded, so a second decode
+  // turned a literal "&amp;#64;" into "@" and the stored URL opened a different host).
+  let u = (alreadyDecoded ? raw : decodeEntities(raw)).trim();
   // Verifier loop 2 (R1): the length cap comes FIRST, so no later step ever works on an oversized string.
   if (u.length > MAX_URL) return null;
   if (bare) u = trimBareUrl(u);
@@ -121,7 +123,8 @@ const BARE_URL = /\bhttps?:\/\/[^\s<>"']+/gi;
 /** One tag's attribute run: anything but ">" outside quotes (verifier loop 1, A17: `title="a > b"`). */
 // Bounded (verifier loop 2, R2): a quoted value is at most MAX_URL*2 chars and a tag at most 8192 tokens, so an
 // unclosed quote cannot make every later "<a" rescan the whole body.
-const ATTRS = `((?:[^>"']|"[^"]{0,4096}"|'[^']{0,4096}'){0,8192})`;
+// Verifier loop 4 (G1): 1024 pieces (was 8192) keeps a 64 KB crafted body to ~0.4 s; a real tag is far shorter.
+const ATTRS = `((?:[^>"']|"[^"]{0,4096}"|'[^']{0,4096}'){0,1024})`;
 const ANCHOR_OPEN = new RegExp(`<a\\b${ATTRS}>`, "gi");
 /** One attribute: name, then an optional double-quoted, single-quoted or bare value. */
 // Verifier loop 3 (F1): as in HTML5, an UNQUOTED value runs to whitespace or ">" (a quote inside it is just a
@@ -208,7 +211,7 @@ export function extractTeamsLinks(m: Record<string, unknown>): TeamsLink[] {
       // attribute values never match.
       const visible = decodeEntities(visibleHtml.replace(TAG, " "));
       for (const mm of visible.matchAll(BARE_URL)) {
-        const url = cleanUrl(mm[0], true);
+        const url = cleanUrl(mm[0], true, true);
         if (url) add({ url, kind: looksLikeFile(url) ? "file" : "link", name: null });
       }
     } else {

@@ -838,14 +838,22 @@ export async function listTeamsLinks(owners: string[], limit = 2000): Promise<Te
   const set = [...new Set(owners.map((o) => o.trim().toLowerCase()).filter(Boolean))];
   if (!set.length) return [];
   await ensureBootstrapped();
-  const r = await getPool().query(
-    `SELECT url, kind, name, chat_id, chat_name, sender_name, from_owner, message_url, sent_at, category_override
-       FROM trinnex.teams_links WHERE lower(owner_email) = ANY($1::text[])
-      ORDER BY sent_at DESC LIMIT 5000`,
-    [set],
-  );
-  return dedupeTeamsLinks(
-    r.rows.map((x: Record<string, unknown>) => ({
+  const [r, ov] = await Promise.all([
+    getPool().query(
+      `SELECT url, kind, name, chat_id, chat_name, sender_name, from_owner, message_url, sent_at, category_override
+         FROM trinnex.teams_links WHERE lower(owner_email) = ANY($1::text[])
+        ORDER BY sent_at DESC LIMIT 5000`,
+      [set],
+    ),
+    // Verifier loop 4 (obs): every owner Move-to, read separately, so a choice whose rows fall outside the newest-5000
+    // window above still applies to the URL.
+    getPool().query(
+      `SELECT url, category_override, sent_at FROM trinnex.teams_links
+        WHERE lower(owner_email) = ANY($1::text[]) AND category_override IS NOT NULL`,
+      [set],
+    ),
+  ]);
+  const toRow = (x: Record<string, unknown>) => ({
       url: String(x.url),
       kind: x.kind === "file" ? ("file" as const) : ("link" as const),
       name: (x.name as string | null) ?? null,
@@ -856,9 +864,14 @@ export async function listTeamsLinks(owners: string[], limit = 2000): Promise<Te
       messageUrl: (x.message_url as string | null) ?? null,
       sentAt: new Date(x.sent_at as string).toISOString(),
       override: (x.category_override as string | null) ?? null,
-    })),
-    limit,
-  );
+  });
+  const listed = new Set(r.rows.map((x: Record<string, unknown>) => String(x.url)));
+  // Override-only rows join the de-dupe for URLs already listed; they are older than the newest share, so they never
+  // become the shown row -- they only carry the owner's choice.
+  const overrides = ov.rows
+    .filter((x: Record<string, unknown>) => typeof x.category_override === "string" && x.category_override !== "" && listed.has(String(x.url)))
+    .map((x: Record<string, unknown>) => ({ ...toRow({ ...x, kind: "link" }), sentAt: new Date(0).toISOString(), override: String(x.category_override) }));
+  return dedupeTeamsLinks([...r.rows.map(toRow), ...overrides], limit);
 }
 
 /** The owner's "Move to" for one URL (every row of it, across the caller's linked addresses). `category` null = back to
