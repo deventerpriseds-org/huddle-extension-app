@@ -81,7 +81,10 @@ export function detailLineOf(line: string): ItemDetail | null {
  * PURE METADATA -- who, when, by when. Any other label ("Note:", "Context:", ...) is a detail only when its line is
  * indented under an item.
  */
-const METADATA_LABEL = /^(?:responsible(?: (?:person|party|owner))?|owners?|assignee|assigned to|time ?stamps?|timing|due(?: date)?|deadline)$/;
+// Trinnex memory v2 fix round 2 (S-24 spellings): EXTENDED with an optional "discussion " / "meeting " prefix
+// ("Discussion timestamp", seen as a queue item on 2026-12-01). detailLineOf never yields such a label, so the triage
+// split is unchanged; only `metadataLineDetail` (the memory copy) can produce it.
+const METADATA_LABEL = /^(?:(?:discussion|meeting) )?(?:responsible(?: (?:person|party|owner))?|owners?|assignee|assigned to|time ?stamps?|timing|due(?: date)?|deadline)$/;
 /** An action verb in a value ("submit the grant application", "Von to send pricing"): such a line is an ITEM. */
 const ACTION_VERB =
   /\b(?:send|submit|book|review|prepare|draft|schedule|call|email|e-mail|follow|share|update|create|complete|finish|finali[sz]e|write|reply|respond|contact|check|confirm|fix|deliver|file|sign|pay|order|arrange|organi[sz]e|provide|investigate|plan|coordinate|research|reach|ask|present|upload|approve|set up|build|test|deploy|invite|introduce|circulate|distribute|collect|gather|compile|run|host|attend|meet|discuss|decide|resolve|reconcile|renew|register|apply|purchase|buy|design|document|summari[sz]e|outline|evaluate|assess|analy[sz]e|verify|validate|ship|launch|publish|post|notify|remind|chase|look into|sort out|hand over)(?:s|es|ed|ing)?\b/i;
@@ -90,6 +93,25 @@ const ACTION_VERB =
  *  Not stated. / Timestamp: (01:01-01:32). / Timing: Beyond two weeks, inferred ...). */
 export function isMetadataDetail(d: ItemDetail): boolean {
   return METADATA_LABEL.test(d.label) && !ACTION_VERB.test(d.value);
+}
+
+/**
+ * Pure (Trinnex memory v2 fix round 2, S-24 / VF1-VF4): a WHOLE line read as a metadata detail in the other spellings
+ * Fireflies writes -- "**Discussion timestamp:** (11:02-11:40)", "Discussion timestamp (11:02-11:40)", "Timestamp -
+ * 11:02", "Timestamp: 11:02 to 11:40" -- through the SAME label rule as `detailLineOf` (DETAIL_LABEL) and the same
+ * metadata decision (`isMetadataDetail`). Returns the detail or null. Additive: `splitActionItems` does not call it.
+ */
+export function metadataLineDetail(line: string): ItemDetail | null {
+  let t = canonicalSpan(String(line ?? "").replace(EMPHASIS, "")).replace(BULLET, "").replace(/\s+/g, " ").trim();
+  // Single-character emphasis around the label ("*Responsible party*: ...", "_Timestamp_ - ...").
+  t = t.replace(/^[*_]+([^*_:]+?)[*_]+(?=\s*[:([\-–—])/, "$1");
+  const pre = /^(discussion|meeting) /i.exec(t);
+  if (pre) t = t.slice(pre[0].length);
+  // A label followed by a dash or an opening bracket instead of a colon: "Timestamp - 11:02", "Timestamp (11:02)".
+  if (!detailLineOf(t)) t = t.replace(/^([A-Za-z][A-Za-z ]*?)\s*(?:[-\u2013\u2014]\s+|(?=[([]))/, "$1: ");
+  const d = detailLineOf(t);
+  if (!d) return null;
+  return pre ? { label: `${pre[1].toLowerCase()} ${d.label}`, value: d.value } : d;
 }
 
 /** Pure: is the raw line indented (leading whitespace before its text / bullet)? */

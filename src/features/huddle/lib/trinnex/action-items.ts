@@ -8,6 +8,7 @@
 // EVIDENCE:      scripts/trinnex-memory-v2.test.ts (E rows); docs/qc-evidence/BUILD-trinnex-memory-v2.md chunk 4.
 // No I/O.
 import { stampSeconds } from "./digest";
+import { isMetadataDetail, metadataLineDetail } from "../proposals/meeting-triage";
 
 /** AC-W24 / Q4: copied states. `untriaged` (no owner picked yet) and `dismissed` (Skip) are never copied. */
 export const COPY_STATES = ["proposed", "approved", "completed", "delegated"] as const;
@@ -33,17 +34,15 @@ export interface ActionRecord {
 }
 
 /**
- * The existing triage metadata labels (proposals/meeting-triage.ts METADATA_LABEL) plus "discussion timestamp", seen as
- * a queue ITEM on 2026-12-01 (S-24). Used ONLY by the memory copy: the triage queue's own parsing is unchanged.
+ * AC-W28 / S-24: a queue row whose line is pure METADATA (who / when / by when, no action) is not an action item.
+ * Fix round 2 (VF1-VF4): no parallel label list here any more -- the line is read by the triage module's own
+ * `metadataLineDetail` (every spelling: "**Discussion timestamp:** (..)", "Discussion timestamp (..)", "Timestamp -
+ * 11:02", "Timestamp: 11:02 to 11:40") and decided by its `isMetadataDetail` (metadata label, value states no action),
+ * so the triage view and the memory copy share ONE rule. Used by the memory copy only; the triage split is unchanged.
  */
-const METADATA_LINE =
-  /^\s*[-*]?\s*(?:discussion\s+)?(?:responsible(?: (?:person|party|owner))?|owners?|assignee|assigned to|time ?stamps?|timing|due(?: date)?|deadline)\s*:\s*(.*)$/i;
-/** A metadata line whose value is only times / ranges / "not stated" is not an action item. */
 export function isMetadataLine(line: string): boolean {
-  const m = METADATA_LINE.exec(String(line ?? "").trim());
-  if (!m) return false;
-  const v = m[1].replace(/[()[\].,\s]/g, "");
-  return v === "" || /^[\d:\-–]+$/.test(v) || /^notstated$/i.test(v) || /^unassigned$/i.test(v);
+  const d = metadataLineDetail(line);
+  return d !== null && isMetadataDetail(d);
 }
 
 const STAMP_IN_LINE = /[[(]\s*((?:\d{1,2}:)?\d{1,3}:\d{2})(?:\s*[-–]\s*(?:\d{1,2}:)?\d{1,3}:\d{2})?\s*[\])]/;
