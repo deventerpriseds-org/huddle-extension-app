@@ -124,7 +124,7 @@ Test results: `npx tsc --noEmit -p .` clean; `bash scripts/trinnex-all-suites.sh
 ### AC deviations (chunk 3)
 
 - **AC-W19 "equal to the `at` of a stored transcript passage".** A passage's `at` is the time of its FIRST line, but a decision is usually said mid-passage, so strict equality would delete most real bullets. Built rule: the bullet's time must equal the time of a stored transcript LINE (a segment, every one of which is inside a stored passage); the bullet keeps that line's own stamp. The citation for a bullet resolves to the passage whose `at` is the nearest at or before it (the same rule AC-W29 uses for action items). An invented time ("(99:99)", or any time that is no line's time) is still removed.
-- **Digest names.** The digest's transcript lines carry the speaker as mapped at ingest (the owner's confirmed mapping) or the raw label when unmapped. A later relabel (Q3) changes passage and fact display at read time, but the digest TEXT keeps the names it was written with until the meeting is re-ingested. The digest is cited as "Digest of <title>" and never as a speaker's words, so no statement is attributed through it.
+- **Digest names.** The digest's transcript lines carry the speaker as mapped at ingest (the owner's confirmed mapping) or the raw label when unmapped. A later relabel (Q3) changes passage and fact display at read time, but the digest TEXT keeps the names it was written with until the meeting is re-ingested. The digest is cited as "Digest of <title>" and never as a speaker's words, so no statement is attributed through it. **SUPERSEDED by fix round 1 chunk 5 (RT-D3): that last claim was wrong -- the Summary attributes statements to the names it was given. The digest is now written with LABELS and mapped at read time (`speakerNames`).**
 
 ## Chunk 4 — section E (action items copied from the proposals queue), section F (provenance), resumable ingest
 
@@ -229,7 +229,7 @@ Test results (final): `npx tsc --noEmit -p .` clean; `bash scripts/trinnex-all-s
 - Nothing merged, deployed or run live; no workflow dispatched; no live database written.
 - Q8 (Library uploads past 5 attempts): unchanged, owner to decide.
 - The triage queue still lists a "Discussion timestamp: (..)" line as an item (memory copy filters it); changing the triage parser is an existing-flow change for the owner.
-- AC-W47 speaker FILTER through the current map after a relabel without re-ingest (display is done).
+- AC-W47 speaker FILTER through the current map after a relabel without re-ingest (display is done). **DONE in fix round 1 chunk 2 (RT-R1).**
 - Q7 / AC-W40 live re-runs and the AC-W7 / W20 / W21 live evals.
 
 ## Fix round 1 (red-team)
@@ -393,4 +393,41 @@ Results: redteam 57 pass; ALL TRINNEX SUITES GREEN; tsc clean.
 | m74b | same | same | RT-Q2d | FIRED (control EQUIVALENT) |
 | m75 | marker increments | always writes 0 | RT-Q2 | FIRED (control EQUIVALENT) |
 | m76 | resume reads the marker | parse removed | RT-Q2b | FIRED (control EQUIVALENT) |
+
+### Chunk 5 — digest: RT-D1, RT-D2, RT-D3, commit d32e96f3
+
+| RT | Fix | Where | Test now passing |
+|---|---|---|---|
+| RT-D1 | Decisions and Open questions count their own dropped (uncitable) bullets. A section with none kept but some dropped reads "Not listed: N decision(s) in the minutes could not be tied to a transcript time." (appended after the kept bullets when both); "None recorded." only when the minutes named none. The note is not a bullet, never counted or cited | `digest.ts` `buildDigest` `section` | RT-D1 (moved verbatim), RT-D1b |
+| RT-D2 | An answered question is found past blank lines (a loose list); a blank line followed by the NEXT question still leaves the first open | `buildDigest` lookahead | RT-D2 (moved verbatim), RT-D2b |
+| RT-D3 | Choice (the one with no extra model call): the digest model is given each line's ORIGINAL label (`digestSpeaker`: `speakerLabel`, else `speaker`) and the addendum tells it to refer to speakers only by that label, never a name; the stored digest carries `metadata.speaker_labels`; `citationFor` returns `speakerNames` (label -> name shown NOW through the source's CURRENT map, only for labels present in the text and actually mapped). The digest text and its quote stay verbatim (AC-M13); a re-map never needs a regenerate. `search.ts` tool description gains one additive sentence on `speakerNames` | `digest.ts` `digestTranscript` / `digestLabels` / `digestSpeakerNames` / `DIGEST_ADDENDUM`; `memory.server.ts` `writeDigest`, `citationFor` | RT-D3 (adapted fixture, see Disputed findings), RT-D3b |
+
+Stamped in this file: chunk 3's "Digest names" deviation ("no statement is attributed through it") is marked SUPERSEDED
+-- the red-team showed the Summary does attribute statements to the names it was given.
+
+Residual (prompt-only, stated): the model can still INFER a name from content ("Thanks Pat" right after Speaker 2's
+line) and write it into the Summary; the addendum forbids it, and only the live digest eval (NOT run) would measure
+it. Digests stored before this fix keep their names until the meeting is re-saved with "add to memory".
+
+Results: redteam 63 pass; ALL TRINNEX SUITES GREEN; tsc clean.
+
+| # | Guard | Mutation | Must-fail test | Outcome |
+|---|---|---|---|---|
+| m77 | dropped bullets are reported, not "None recorded." | note disabled | RT-D1 | FIRED (control EQUIVALENT) |
+| m78 | answer after a blank line | blank-line skip removed | RT-D2 | FIRED (control EQUIVALENT) |
+| m79 | the model gets the LABEL | mapped speaker first | RT-D3 | FIRED (control EQUIVALENT) |
+| m80 | read-time `speakerNames` | legend removed | RT-D3 | FIRED (control EQUIVALENT) |
+| m81 | digest stores its labels | `speaker_labels` removed | RT-D3b | FIRED (control EQUIVALENT) |
+| m82 | addendum: labels only | "first name or" | RT-D3b | FIRED (control EQUIVALENT) |
+
+### Disputed findings
+
+- **RT-D3 fixture (not its assertions).** The red-team test hard-coded a stored digest reading "Pat proposed option B",
+  i.e. the defect's own output (the model fed the ingest-time name). After the fix the model is never given that name,
+  so that text cannot come out of the fixed pipeline, and no read-time step can tell that "Pat" in free text was the
+  old name of Speaker 2. The moved test (`RT-D3` in `scripts/trinnex-memory-v2-redteam.test.ts`) builds the stored
+  digest the way the pipeline does: from `digestTranscript`, with a model that names the speaker exactly as the
+  transcript shows it. Its assertions are the red-team's, unchanged (`citeAs` is "Digest of ..."; the quote never
+  contains "Pat"), plus `speakerNames` maps Speaker 2 to Lee Sample. Mutation m79 (the defect reinstated: names to the
+  model) makes it FAIL, so it still detects RT-D3. Not a skip.
 
