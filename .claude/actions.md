@@ -5598,3 +5598,10 @@ tagged as action needed category" (old-category recovery dropped).
 - [ ] Backlog (LOW, VERIFY-3): lower() is locale-dependent for non-ASCII labels in loadDetailsRows; attached-proposals read
       is unbounded (fails closed); purged-row selection covered by SQL text only.
 - [ ] Owner decision: 2 labelled emails he dismissed earlier -- keep respecting the dismissal, or let the label override.
+
+## ACT:teams-links-to-library -- Teams chat file links + attachments visible in the Trinnex Library (2026-12-01) -- AWAITING OWNER SCOPE DECISION
+**Asked for:** owner "I need all links and attachments from the teams chat file to be available in the trinnex library view".
+- Fact finding (no code yet): teams-log.ts rewrites every URL to "[link]" and never keeps `attachments`, so neither reaches the ledger or the Library (Library = manual uploads only, trinnex.library_items).
+- Live count (azure-pg-query run 46544097255): 814 Teams msgs / 70 chats (2026-11-09..11-30); 26 with a link in text; 25 with no text (file-only or image). Text+file messages are not countable from the ledger -> lower bound.
+- Constraint: the Trinnex tenant refused Huddle's Graph app (memory.md L4226), so attachment BYTES are only reachable if the owner's Power Automate flow copies them into the EDS OneDrive.
+- Unverified: whether the flow writes `attachments` (name/contentUrl) at all -- no real sample in repo.
