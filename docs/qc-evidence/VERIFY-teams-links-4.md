@@ -97,3 +97,42 @@ rows are older than the 5 000th row shows as automatic. Needs >5 000 stored link
 to `setTeamsLinkCategory`; zod limits url to 2048 and category to 200. **Caveat state, as instructed (not
 re-litigated):** `callerEmail` still trusts `caller.entra_email` as sent by the client (`:15-19`, falls back to it when
 `resolveTaskEmail` returns nothing). Unchanged since loop 1; owner decision still pending.
+
+### Reduced-depth re-checks
+
+**Probe-mechanics correction.** Loop 1's `B1` (C2 differential) and `E1` (C5 `suggestCategory` differential) are
+`test.skipIf(!haveParents)` and need `*.parent.ts` copies of the pre-PR sources beside the live ones. Without them the
+file reports **37 pass, 2 skip, 2 fail** -- the "37/39" baseline counted the two skips as nothing. This loop wrote the
+three parents from `5428385d^` (untracked, deleted after, never committed): **39 pass, 0 skip, 2 fail** (C3c, D5 only).
+So B1 and E1 actually executed and passed this loop.
+
+| claim | verdict | evidence |
+|---|---|---|
+| C2 links never change text / hash / stored content | **CONFIRMED** | B1 byte-identical differential vs pre-PR parser + source-item PASSES (with parents). B2 PASSES. `source-item.ts:142-149`: `links` appears only on the type; `teamsContent` / hash never read it. `teams-log.ts:327` extracts separately from `textOut` |
+| C3 ingest pass | **CONFIRMED** | `ingest-pass.ts:152` owner = `cfg.ownerLogins[0]`; `:224-230` only `m.links?.length` messages, `withTimeout(..., SAVE_LINKS_TIMEOUT_MS=20_000)` (`:35-41`), any throw -> `linksStatus=error:<category>`, status still ok. Suite TL-P1..P5 pass (TL-P5: a never-settling save -> `ok` + `error:timeout`). Loop-1 C3a, C3b pass; C3c fails only because its bun timeout is 300 ms vs the 20 s guard. **Radius challenge:** the extractor itself runs synchronously in `parseTeamsLog` (`teams-log.ts:327`) BEFORE that guard, so G1's ~2.6 s per crafted message adds to the pass's wall time; it does not change the result |
+| C5 binTeamsLinks | **CONFIRMED** | E1 fuzzed differential of `suggestCategory` vs `5428385d^` PASSES (the body was refactored into `normForCategory` / `matchCategoryWords`, so the text differs; behaviour does not). E2 (roster is data), E3 (override wins, even off-roster), E4 (chat affinity needs >=2) pass. Suite 23/23 |
+| C6 TrinnexLibraryView | **CONFIRMED by code read; UI-UNVERIFIED** | `TrinnexLibraryView.tsx:499, 529, 532`: all three anchors `target="_blank" rel="noopener noreferrer"`. `:509-526`: select `value=""`, `if (!v) return` (placeholder no-op), `act:auto` -> null, `act:new` -> prompt, `cat:` prefix sliced; category options rendered as `cat:${c}`. `dangerouslySetInnerHTML` count in the file: 0. No browser run this loop (no dispatch allowed) |
+| C8 backfill `teams_links_only` | **CONFIRMED** | `correspondence-backfill.ts:54` env flag (workflow input `teams_links_only` -> `BACKFILL_TEAMS_LINKS_ONLY`, `correspondence-backfill.yml:31,146`); `:141-174` the branch only parses Teams versions, calls `saveTeamsLinks` when `apply`, reads `listLibrary` categories, and `process.exit(0)` before the email / Teams-ledger / sent / Fireflies code at `:176+`. Top level before `:141` only imports and checks config. Logs: version timestamp, counts, bin SIZES (no names, no URLs) |
+
+`npx tsc --noEmit -p .` re-run standalone: exit 0.
+
+## Verdict
+
+| # | claim | verdict |
+|---|---|---|
+| C1 | extractTeamsLinks | **REFUTED** -- functional clauses all hold; the `<=64 KB never >1 s` clause fails (G1: 2.5-2.6 s, repeatable) |
+| C2 | links outside text/hash/content | CONFIRMED |
+| C3 | ingest pass + 20 s guard | CONFIRMED |
+| C4 | storage, dedupe, override | CONFIRMED (LIMIT-5000 observation) |
+| C5 | binTeamsLinks | CONFIRMED |
+| C6 | Library view | CONFIRMED by code; UI-UNVERIFIED (no browser run) |
+| C7 | scoping | CONFIRMED (client-sent email still trusted; owner decision pending) |
+| C8 | backfill links-only | CONFIRMED |
+
+Loop-3 F1-F4 are FIXED (controls pass). F5 is the only loop-3 extractor finding still open (backlog by decision).
+New: G1 LOW-MEDIUM (CPU), G2 LOW (double decode).
+
+**FIX FIRST** for C1 as claimed. The fix lever is measured: an `ATTRS` token bound of 1024 brings the worst shape to
+about 0.4 s. If the owner instead accepts a ~2.6 s worst case on a crafted Graph-API message (and relaxes the claim),
+the remaining state is **MERGE-PENDING-UAT**: the code is already merged and deployed, but the From Teams view and its
+Move-to select have still had no browser run, so the work is NOT YET UAT-VERIFIED.
