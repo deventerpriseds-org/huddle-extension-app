@@ -46,6 +46,13 @@
   ~95 automated-looking senders; 57 Huddle minutes/Test- subjects; 423 threads (46 with 2+ msgs); 58 with attachments.
   Owner's point (12-03): email metadata makes triage/routing easier. Email text is verbatim (not model output) -> safe as passages.
   Proposed: owner labels ~34 sender domains once (org/customer/vendor/competitor/personal/automated); routing is then deterministic.
+- 12-03 OWNER CORRECTION: do NOT ask him to label companies. Trinnex/CDM Smith (trinnex.io, cdmsmith.com) = his org; a few partners
+  (Google, water utilities). The axis he cares about = active acquaintance vs cold sales/marketing outreach ("hunting or fishing").
+  Noise must be TAGGED (kept, with a tag agents can act on), not dropped. Counts (azure-pg-query): my org 249, automated/minutes 152,
+  external in a thread he replied in 10, external never-replied 99 (UPPER BOUND). Sent mail stores NO recipients (156/156 'to' empty;
+  onedrive-feed.ts ~374 reduces sent to conversationId+sentAt), so "has he written to them" is not computable until recipients are kept.
+- Memory-types examples (private artifact CN3infT4YZSkVENu2YgqfP): 38 real examples across all 13 types + 4 not-stored. Gaps: no explicit
+  mission statement; competitor comparisons thin. A "this stays between us" line suggests a CONFIDENTIAL tag rule.
 ## Schedule This Week split, Move to bottom, Iris stars named priorities (2026-11-30, #309 MERGED 08d87171, deploy-swa 46553568333 SUCCESS, UAT 46554560402 10/10 at 390x844; NOT owner-confirmed live) -- ACT:schedule-split-move-bottom
 - Schedule tab Up next: "★ This Week" = buildPrioritiesBand verbatim (same rows + tasks.week_order as the Priorities tab, NOT de-duped vs Today/Doing); "Due this week" = unstarred upNext rows, no star, "Due <local day>" from WidgetTaskRow.dueKey. `upNext` kept for old chat snapshots + the agent tool. Test: scripts/schedule-thisweek-split.test.ts.
 - This Week ⋮ menu: "Move to bottom" (band-move.ts "bottom"), shown up to the 3rd row from the end.
