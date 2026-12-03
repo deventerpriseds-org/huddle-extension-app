@@ -41,6 +41,11 @@
 - 12-03 real-data Intake prototype (private artifact UV4iBmf7vnQi3WjB7WRXcP, generator in session scratchpad, NOT repo): 60 meetings ->
   50 load / 4 ask / 5 out / 1 in memory. 476 meeting action items, only 19 have an owner picked: the Q4 default (copy only once owned)
   would keep 455 out of memory -- surfaced to the owner as a decision.
+- 12-03 EMAIL ROUTING (azure-pg-query, counts only): 510 stored work emails carry from/to/cc/receivedAt/subject/conversationId/
+  hasAttachments/isForward (+categories on 128). Only 34 distinct sender domains (top-1 173 msgs, ranks 2-10 280, rest 57);
+  ~95 automated-looking senders; 57 Huddle minutes/Test- subjects; 423 threads (46 with 2+ msgs); 58 with attachments.
+  Owner's point (12-03): email metadata makes triage/routing easier. Email text is verbatim (not model output) -> safe as passages.
+  Proposed: owner labels ~34 sender domains once (org/customer/vendor/competitor/personal/automated); routing is then deterministic.
 ## Schedule This Week split, Move to bottom, Iris stars named priorities (2026-11-30, #309 MERGED 08d87171, deploy-swa 46553568333 SUCCESS, UAT 46554560402 10/10 at 390x844; NOT owner-confirmed live) -- ACT:schedule-split-move-bottom
 - Schedule tab Up next: "★ This Week" = buildPrioritiesBand verbatim (same rows + tasks.week_order as the Priorities tab, NOT de-duped vs Today/Doing); "Due this week" = unstarred upNext rows, no star, "Due <local day>" from WidgetTaskRow.dueKey. `upNext` kept for old chat snapshots + the agent tool. Test: scripts/schedule-thisweek-split.test.ts.
 - This Week ⋮ menu: "Move to bottom" (band-move.ts "bottom"), shown up to the 3rd row from the end.
