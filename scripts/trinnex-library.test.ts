@@ -85,7 +85,8 @@ describe("library-core", () => {
     const stats = speakerStats(cues, speakerKey);
     expect(stats.map((s) => s.label)).toEqual(["Speaker 1", "Speaker 10", "Unknown speaker"]);
     const turns = turnsFromCues(cues, speakerKey, { "Speaker 1": "Michael R." });
-    expect(turns[0]).toEqual({ text: "Test-hello from one\nstill one", speaker: "Michael R.", at: "0:01" });
+    // Memory v2 (AC-W57): a mapped turn also carries its ORIGINAL label.
+    expect(turns[0]).toEqual({ text: "Test-hello from one\nstill one", speaker: "Michael R.", speakerLabel: "Speaker 1", at: "0:01" });
     expect(turns[1].speaker).toBe("Speaker 10");
     expect(turns[1].at).toBe("1:05");
     const srt = parseCues(readFileSync(join(FIX, "Test-call.srt"), "utf8"));

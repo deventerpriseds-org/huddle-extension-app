@@ -130,7 +130,7 @@ mem.__setTrinnexDepsForTest({
   getPool: () => fake,
   configured: () => true,
   embed: async () => [0.1, 0.2, 0.3],
-  extractTriples: async () => ({ triples: [{ subject: "vendor", predicate: "outcome", object: "passed", confidence: 0.9 }], failureKind: null }),
+  extractTriples: async () => ({ triples: [{ category: "decision", subject: "team", predicate: "agreed", object: "ship on Friday", confidence: 0.9 }], failureKind: null }),
   reportFailure: async () => {},
 });
 const A = "test-owner-a@example.com";
@@ -182,7 +182,8 @@ t("META1 a meeting passage stores the Fireflies title and the ORIGINAL speaker l
   expect(chunks[0].metadata.fireflies_title).toBe("Test-Weekly sync");
   expect(chunks[0].metadata.speaker_label).toBe("Speaker 1");
   expect(chunks[0].metadata.speaker).toBe("Michael R.");
-  const src = readFileSync(`${LIB}/trinnex/meetings.server.ts`, "utf8");
+  // Memory v2 (AC-W36): the queued worker builds the meeting's ingest input now (meetings.server only enqueues).
+  const src = readFileSync(`${LIB}/trinnex/meeting-ingest.server.ts`, "utf8");
   expect(src).toContain("speakerLabel: x.speakerLabel");
   expect(src).toMatch(/firefliesTitle: row\.title/);
 });

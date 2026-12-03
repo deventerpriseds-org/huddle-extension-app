@@ -84,6 +84,17 @@ ALTER TABLE chat.fireflies_meetings ADD COLUMN IF NOT EXISTS title_with_particip
 ALTER TABLE chat.fireflies_meetings ADD COLUMN IF NOT EXISTS onedrive_file_name TEXT;
 ALTER TABLE chat.fireflies_meetings ADD COLUMN IF NOT EXISTS trinnex_state TEXT;   -- NULL | queued | ingested | not_configured | failed
 ALTER TABLE chat.fireflies_meetings ADD COLUMN IF NOT EXISTS trinnex_error TEXT;
+-- Trinnex memory v2 (2026-12-01, AC-W36..W44): QUEUED meeting ingest (trinnex/meeting-ingest.server.ts). Its OWN lease
+-- and attempt columns: the minutes worker's lease_until / attempts / next_attempt_at above are never touched by it
+-- (AC-W43). generation is bumped by every save-with-memory and Retry; started_generation records that generation's
+-- first run replaced the source (later runs of the same generation RESUME). trinnex_owner = the owner key the save
+-- resolved (what memory rows are stamped with); trinnex_actions_hash = the last copied action-item fingerprint.
+ALTER TABLE chat.fireflies_meetings ADD COLUMN IF NOT EXISTS trinnex_generation BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE chat.fireflies_meetings ADD COLUMN IF NOT EXISTS trinnex_started_generation BIGINT;
+ALTER TABLE chat.fireflies_meetings ADD COLUMN IF NOT EXISTS trinnex_attempts INT NOT NULL DEFAULT 0;
+ALTER TABLE chat.fireflies_meetings ADD COLUMN IF NOT EXISTS trinnex_lease_until TIMESTAMPTZ;
+ALTER TABLE chat.fireflies_meetings ADD COLUMN IF NOT EXISTS trinnex_owner TEXT;
+ALTER TABLE chat.fireflies_meetings ADD COLUMN IF NOT EXISTS trinnex_actions_hash TEXT;
 -- The owner's people list (AC-T14/T15). The owner himself is never a row: he is pinned first at read time.
 CREATE TABLE IF NOT EXISTS chat.trinnex_people (
   owner_email TEXT NOT NULL,

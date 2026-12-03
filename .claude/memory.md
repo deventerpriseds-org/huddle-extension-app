@@ -29,6 +29,30 @@
   passage. NOT stored: summaries, decisions/action-item lists (those live in the proposals queue), email/Teams text.
   GAP: facts use the PERSONAL extractor prompt (triples.server.ts SYSTEM: "people, preferences, ownership, allergies, roles,
   commitments"), not tuned for work decisions/deadlines/numbers/risks. Owner asked 12-01 "what did we set it up to store".
+- 12-01 OWNER DECISIONS: error-kind fix GO (live: 3f37324d, deploy 46577248837, not owner-confirmed). Storage design A = passages +
+  work facts + meeting digest passage + action items w/ owners in memory. Owner added fact types: people (e.g. preferred chart type),
+  the business (strategy, mission, customers), competitors (capabilities vs), objects/products. Personal extractor must stay unchanged.
+- v2 PR #316: verifier loop 1 FAIL -> fix round 2 (structural) -> verifier loop 2 FAIL (51/53 NEW Tier 1 attacks pass acceptWorkFact;
+  5/5 areas stored end-to-end; 10% false refusals on work sentences). LESSON: rule-based checks on free text are an arms race --
+  each loop closes the tested strings only. Owner decision needed on fact-guard approach (model-judge / quote-first / facts off).
+- Loop 3 (VERIFY-...-3.md): DIGEST is unchecked model output too (cited timestamp exists, wording can contradict it). origin/main ALREADY
+  stores unguarded Trinnex facts (personal prompt, length caps only) -- 1 meeting so far. No facts/digest switch exists yet.
+  Revised recommendation: ship passages + action items + background ingest with facts AND digest OFF; add a second-model checker before on.
+- 12-03 real-data Intake prototype (private artifact UV4iBmf7vnQi3WjB7WRXcP, generator in session scratchpad, NOT repo): 60 meetings ->
+  50 load / 4 ask / 5 out / 1 in memory. 476 meeting action items, only 19 have an owner picked: the Q4 default (copy only once owned)
+  would keep 455 out of memory -- surfaced to the owner as a decision.
+- 12-03 EMAIL ROUTING (azure-pg-query, counts only): 510 stored work emails carry from/to/cc/receivedAt/subject/conversationId/
+  hasAttachments/isForward (+categories on 128). Only 34 distinct sender domains (top-1 173 msgs, ranks 2-10 280, rest 57);
+  ~95 automated-looking senders; 57 Huddle minutes/Test- subjects; 423 threads (46 with 2+ msgs); 58 with attachments.
+  Owner's point (12-03): email metadata makes triage/routing easier. Email text is verbatim (not model output) -> safe as passages.
+  Proposed: owner labels ~34 sender domains once (org/customer/vendor/competitor/personal/automated); routing is then deterministic.
+- 12-03 OWNER CORRECTION: do NOT ask him to label companies. Trinnex/CDM Smith (trinnex.io, cdmsmith.com) = his org; a few partners
+  (Google, water utilities). The axis he cares about = active acquaintance vs cold sales/marketing outreach ("hunting or fishing").
+  Noise must be TAGGED (kept, with a tag agents can act on), not dropped. Counts (azure-pg-query): my org 249, automated/minutes 152,
+  external in a thread he replied in 10, external never-replied 99 (UPPER BOUND). Sent mail stores NO recipients (156/156 'to' empty;
+  onedrive-feed.ts ~374 reduces sent to conversationId+sentAt), so "has he written to them" is not computable until recipients are kept.
+- Memory-types examples (private artifact CN3infT4YZSkVENu2YgqfP): 38 real examples across all 13 types + 4 not-stored. Gaps: no explicit
+  mission statement; competitor comparisons thin. A "this stays between us" line suggests a CONFIDENTIAL tag rule.
 ## Schedule This Week split, Move to bottom, Iris stars named priorities (2026-11-30, #309 MERGED 08d87171, deploy-swa 46553568333 SUCCESS, UAT 46554560402 10/10 at 390x844; NOT owner-confirmed live) -- ACT:schedule-split-move-bottom
 - Schedule tab Up next: "★ This Week" = buildPrioritiesBand verbatim (same rows + tasks.week_order as the Priorities tab, NOT de-duped vs Today/Doing); "Due this week" = unstarred upNext rows, no star, "Due <local day>" from WidgetTaskRow.dueKey. `upNext` kept for old chat snapshots + the agent tool. Test: scripts/schedule-thisweek-split.test.ts.
 - This Week ⋮ menu: "Move to bottom" (band-move.ts "bottom"), shown up to the 3rd row from the end.

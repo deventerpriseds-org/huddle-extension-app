@@ -13,8 +13,8 @@ import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { CollapsibleSection, WidgetPage } from "./JourneyWidgets";
 import { PeopleMenuItems, usePeople } from "./PeoplePicker";
-import { getTrinnexMeetingFn, listTrinnexMeetingsFn, saveTrinnexMeetingFn } from "../lib/trinnex/meetings.functions";
-import { MEETING_TITLE_MAX, SERIES_MAX, fullTitle, splitWarnings } from "../lib/trinnex/meeting-triage-core";
+import { getTrinnexMeetingFn, listTrinnexMeetingsFn, retryTrinnexMeetingFn, saveTrinnexMeetingFn } from "../lib/trinnex/meetings.functions";
+import { MEETING_TITLE_MAX, SERIES_MAX, fullTitle, memoryStateLabel, saveToastHead, splitWarnings } from "../lib/trinnex/meeting-triage-core";
 import type { MeetingDetail, MeetingListItem } from "../lib/trinnex/meetings.server";
 import type { SpeakerClue } from "../lib/trinnex/meeting-triage-core";
 
@@ -99,26 +99,50 @@ export function MeetingsView() {
 
   const open = list?.filter((m) => !m.triaged) ?? [];
   const done = list?.filter((m) => m.triaged) ?? [];
-  const row = (m: MeetingListItem) => (
-    <button
-      key={m.meetingId}
-      type="button"
-      data-testid="meeting-row"
-      onClick={() => setSelected(m.meetingId)}
-      className={cn(
-        "flex min-h-[44px] w-full flex-col items-start gap-0.5 border-b border-hairline px-3 py-2 text-left transition hover:bg-muted/50 sm:px-6",
-        selected === m.meetingId && "bg-muted",
-      )}
-    >
-      <span className="w-full truncate text-sm text-foreground">{m.title}</span>
-      <span className="text-xs text-muted-foreground">
-        {niceDate(m.meetingAt)}
-        {m.series ? ` · ${m.series}` : ""}
-        {m.trinnexState === "ingested" ? " · In Trinnex memory" : m.trinnexState === "queued" ? " · Queued" : ""}
-      </span>
-      {m.factsNotice && <span className="text-xs text-warning-foreground">{m.factsNotice}</span>}
-    </button>
-  );
+  // Memory v2 (AC-W40): re-queue a failed memory ingest with the triage already saved (no triage again).
+  const retry = async (meetingId: string) => {
+    if (!caller) return;
+    const r = await retryTrinnexMeetingFn({ data: { caller, meetingId } }).catch(() => null);
+    if (!r || !r.ok) return toast.error(r && !r.ok ? r.error : "Couldn't retry. Try again.");
+    toast("Queued for Trinnex memory.");
+    void load();
+  };
+  const row = (m: MeetingListItem) => {
+    // AC-W39/W40: every memory state is visible, a failed one with its kind and a Retry.
+    const state = memoryStateLabel(m.trinnexState, m.failKind);
+    return (
+      <div key={m.meetingId} className="flex items-stretch border-b border-hairline">
+        <button
+          type="button"
+          data-testid="meeting-row"
+          onClick={() => setSelected(m.meetingId)}
+          className={cn(
+            "flex min-h-[44px] min-w-0 flex-1 flex-col items-start gap-0.5 px-3 py-2 text-left transition hover:bg-muted/50 sm:px-6",
+            selected === m.meetingId && "bg-muted",
+          )}
+        >
+          <span className="w-full truncate text-sm text-foreground">{m.title}</span>
+          <span className="text-xs text-muted-foreground" data-testid="meeting-memory-state">
+            {niceDate(m.meetingAt)}
+            {m.series ? ` · ${m.series}` : ""}
+            {state ? ` · ${state}` : ""}
+          </span>
+          {m.factsNotice && <span className="text-xs text-warning-foreground">{m.factsNotice}</span>}
+          {m.digestNotice && <span className="text-xs text-warning-foreground">{m.digestNotice}</span>}
+        </button>
+        {m.trinnexState === "failed" && (
+          <button
+            type="button"
+            data-testid="meeting-memory-retry"
+            onClick={() => void retry(m.meetingId)}
+            className="min-h-[44px] shrink-0 px-3 text-xs font-medium text-primary hover:underline sm:px-6"
+          >
+            Retry
+          </button>
+        )}
+      </div>
+    );
+  };
 
   return (
     <WidgetPage title="Meetings" subtitle={list ? `${open.length} to triage` : null}>
@@ -236,7 +260,8 @@ function MeetingTriage({
     setSaving(false);
     if (!r || !r.ok) return toast.error(r && !r.ok ? r.error : "Couldn't save. Try again.");
     const left = d.items.filter((i) => i.state === "untriaged" && !picks[i.id]).length;
-    const head = addToMemory ? (r.memory === "ingested" ? "Saved and added to Trinnex memory." : "Saved.") : "Saved without adding to memory.";
+    // Memory v2 (AC-W36): the save only queues the ingest, so the toast says "Queued", never "added".
+    const head = saveToastHead(addToMemory, r.memory);
     toast(head, { description: [...r.notes, left ? `${left} item${left === 1 ? "" : "s"} saved without an owner.` : ""].filter(Boolean).join(" ") || undefined });
     onSaved();
   }

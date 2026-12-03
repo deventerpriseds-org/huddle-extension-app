@@ -172,7 +172,7 @@ async function ingestGaps(passages: number, extractMs: number, triplesPerPassage
     embed: async () => { clock += 1_000; return [0.1, 0.2, 0.3]; },
     extractTriples: async () => {
       clock += extractMs;
-      return { triples: Array.from({ length: triplesPerPassage }, (_, i) => ({ subject: `Test-S${i}`, predicate: "owns", object: "Test-O", confidence: 0.9 })), failureKind: null };
+      return { triples: Array.from({ length: triplesPerPassage }, (_, i) => ({ category: "person_responsibility", subject: "Test-paragraph", predicate: "owns", object: "Test-O", confidence: 0.9 })), failureKind: null };
     },
     reportFailure: async () => {},
   });

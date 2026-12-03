@@ -1,0 +1,116 @@
+[
+  {
+    "model": "gpt-5.5",
+    "input": [
+      {
+        "role": "system",
+        "content": "Extract structured facts from the user's message as (subject, predicate, object) triples. Only include durable facts about people, preferences, ownership, allergies, roles, or commitments. Skip ephemeral chit-chat. Normalize subjects (e.g. 'the user' → 'user'). Confidence 0–1. Return at most 5 triples. Empty array if no durable facts."
+      },
+      {
+        "role": "user",
+        "content": "Dana prefers tea"
+      }
+    ],
+    "text": {
+      "format": {
+        "type": "json_schema",
+        "name": "triples_out",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "triples": {
+              "type": "array",
+              "maxItems": 5,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "subject": {
+                    "type": "string"
+                  },
+                  "predicate": {
+                    "type": "string"
+                  },
+                  "object": {
+                    "type": "string"
+                  },
+                  "confidence": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "subject",
+                  "predicate",
+                  "object",
+                  "confidence"
+                ]
+              }
+            }
+          },
+          "required": [
+            "triples"
+          ]
+        },
+        "strict": true
+      }
+    }
+  },
+  {
+    "model": "gpt-5.5",
+    "input": [
+      {
+        "role": "system",
+        "content": "Extract structured facts from the user's message as (subject, predicate, object) triples. Only include durable facts about people, preferences, ownership, allergies, roles, or commitments. Skip ephemeral chit-chat. Normalize subjects (e.g. 'the user' → 'user'). Confidence 0–1. Return at most 5 triples. Empty array if no durable facts."
+      },
+      {
+        "role": "user",
+        "content": "Lee prefers line charts over pie charts for the monthly pack."
+      }
+    ],
+    "text": {
+      "format": {
+        "type": "json_schema",
+        "name": "triples_out",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "triples": {
+              "type": "array",
+              "maxItems": 5,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "subject": {
+                    "type": "string"
+                  },
+                  "predicate": {
+                    "type": "string"
+                  },
+                  "object": {
+                    "type": "string"
+                  },
+                  "confidence": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "subject",
+                  "predicate",
+                  "object",
+                  "confidence"
+                ]
+              }
+            }
+          },
+          "required": [
+            "triples"
+          ]
+        },
+        "strict": true
+      }
+    }
+  }
+]

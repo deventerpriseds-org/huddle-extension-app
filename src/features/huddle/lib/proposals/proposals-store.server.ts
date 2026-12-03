@@ -15,6 +15,7 @@ import type { Pool, PoolClient } from "pg";
 import { getSharedPool } from "../db/shared-pool.server";
 import type { NewProposal, PriorProposal, ProposalRow, ProposalSourceRef, ProposalState, ProposalStore, UpsertOutcome } from "./proposals";
 import type { TriageOutcome, TriageStore } from "./meeting-triage";
+import { MEETING_QUEUE_LIMIT } from "./meeting-triage";
 
 let _pool: Pool | null = null;
 function getPool(): Pool {
@@ -440,7 +441,7 @@ export const pgProposalStore: ProposalStore & TriageStore = {
          FROM chat.task_proposal_refs rf JOIN chat.task_proposals p ON p.id = rf.proposal_id
         WHERE rf.owner_email = ANY($1) AND rf.source = 'transcript' AND p.owner_email = ANY($1)
         ORDER BY p.created_at, p.id
-        LIMIT 2000`,
+        LIMIT ${MEETING_QUEUE_LIMIT}`,
       [lower(owners)],
     );
     return r.rows.map((x) => ({ ...toRow(x), meetingId: x.meeting_id }));

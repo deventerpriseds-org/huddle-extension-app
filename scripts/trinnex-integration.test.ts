@@ -38,6 +38,7 @@ type Row = { id: string; text: string; source: string; metadata: Record<string, 
 let rows: Row[] = [];
 let queries: Array<{ sql: string; params: unknown[] }> = [];
 let seq = 0;
+const facts: Array<{ id: string; agentId: string; subject: string; predicate: string; object: string; chunkId: string }> = [];
 const fakePool = {
   query: async (sql: string, params: unknown[] = []) => {
     queries.push({ sql, params });
@@ -47,8 +48,31 @@ const fakePool = {
       rows.push(r);
       return { rows: [{ id: r.id }] };
     }
-    if (/INSERT INTO rag_triples/.test(sql)) return { rows: [{ id: `f-${++seq}` }] };
+    if (/INSERT INTO rag_triples/.test(sql)) {
+      const id = `f-${++seq}`;
+      facts.push({ id, agentId: String(params[1]), subject: String(params[2]), predicate: String(params[3]), object: String(params[4]), chunkId: String(params[6]) });
+      return { rows: [{ id }] };
+    }
     if (/DELETE FROM/.test(sql)) return { rows: [] };
+    // Memory v2 fact search (memory.server searchTrinnexFacts): join each fact to its passage, owner-scoped twice.
+    if (/FROM rag_triples t JOIN rag_chunks c/.test(sql)) {
+      const words = String(params[1]).toLowerCase().split(" or ");
+      const src = /c\.source = ANY\(\$(\d+)::text\[\]\)/.exec(sql);
+      // Fix round 1 (RT-R1): "<source>|<lower label>" keys; the label is speaker_label, else the stored speaker.
+      const spk = /lower\(COALESCE\(c\.metadata->>'speaker_label', c\.metadata->>'speaker'\)\)\) = ANY\(\$(\d+)::text\[\]\)/.exec(sql);
+      const out = [];
+      for (const f of facts) {
+        const c = rows.find((r) => r.id === f.chunkId);
+        if (!c || f.agentId !== `${c.source}|${params[2]}`) continue;
+        if (String(c.metadata.owner_email ?? "").toLowerCase() !== params[0]) continue;
+        if (src && !(params[Number(src[1]) - 1] as string[]).includes(c.source)) continue;
+        if (spk && !(params[Number(spk[1]) - 1] as string[]).includes(`${c.source}|${String(c.metadata.speaker_label ?? c.metadata.speaker ?? "").toLowerCase()}`)) continue;
+        const hay = `${f.subject} ${f.predicate} ${f.object}`.toLowerCase();
+        if (!words.some((w) => hay.includes(w))) continue;
+        out.push({ subject: f.subject, predicate: f.predicate, object: f.object, source: c.source, text: c.text, metadata: c.metadata });
+      }
+      return { rows: out };
+    }
     if (sql.includes("LIKE 'trinnex:%'")) {
       const m = /owner_email'\) = \$(\d+)/.exec(sql);
       const owner = m ? String(params[Number(m[1]) - 1]) : null;
@@ -76,7 +100,7 @@ const lib = await import(`${SRC}/trinnex/library.server.ts`);
 const { AGENTS } = await import(`${SRC}/../data/agents.ts`);
 const { isQuotaError, aiFailureKind } = await import(`${SRC}/fallbacks.ts`);
 
-let extract: { triples: Array<{ subject: string; predicate: string; object: string; confidence: number }>; failureKind: string | null } = {
+let extract: { triples: Array<{ category?: string; subject: string; predicate: string; object: string; confidence: number }>; failureKind: string | null } = {
   triples: [],
   failureKind: null,
 };
@@ -85,7 +109,7 @@ beforeEach(() => {
   rows = [];
   queries = [];
   reported = [];
-  extract = { triples: [{ subject: "vendor review", predicate: "outcome", object: "passed", confidence: 0.9 }], failureKind: null };
+  extract = { triples: [{ category: "project_status", subject: "vendor review", predicate: "outcome", object: "passed", confidence: 0.9 }], failureKind: null };
   mem.__setTrinnexDepsForTest({
     getPool: () => fakePool,
     configured: () => true,
@@ -275,5 +299,7 @@ t("INT1 Library and Meetings call the REAL ingest and delete; no stub remains", 
   const libSrc = readFileSync(`${SRC}/trinnex/library.server.ts`, "utf8");
   expect(libSrc).toContain("mem.ingestTrinnexSource(");
   expect(libSrc).toContain("mem.deleteTrinnexSource(");
-  expect(readFileSync(`${SRC}/trinnex/meetings.server.ts`, "utf8")).toContain("mem.ingestTrinnexSource(");
+  // Memory v2 (AC-W36): the meeting ingest moved out of the save request into the queued worker.
+  expect(readFileSync(`${SRC}/trinnex/meeting-ingest.server.ts`, "utf8")).toContain("mem.ingestTrinnexSource(");
+  expect(readFileSync(`${SRC}/trinnex/meeting-ingest.server.ts`, "utf8")).toContain("mem.deleteTrinnexSource(");
 });
